@@ -239,7 +239,7 @@ class SamplerEngine:
 def _new_note(tick, res, note=60, vel=100):
     return {'type':'note', 'tick':tick, 'res':res,
             'note':note, 'vel':vel, 'len_steps':1,
-            'prob':1.0, 'micro':0.0, 'gate':0.95,
+            'micro':0.0, 'gate':0.95,
             'ratchet':1, 'rdiv':1.0,
             # Cambios inline (None = no cambia):
             'program':None, 'bank':None, 'vol':None}
@@ -1604,8 +1604,6 @@ class Sequencer:
                 except: pass
         t = ev.get('type', 'note')
         if t == 'note':
-            if random.random() > ev.get('prob', 1.0):
-                return
             note, vel = ev['note'], ev['vel']
             res = ev.get('res', 16)
             ratchet = max(1, int(ev.get('ratchet', 1)))
@@ -1936,7 +1934,6 @@ class Sequencer:
         'note':      (0, 127, 1, 'int'),
         'vel':       (1, 127, 1, 'int'),
         'len_steps': (1, 64, 1, 'int'),
-        'prob':      (0.0, 1.0, 0.05, 'float'),
         'vol':       (0, 127, 1, 'int'),
         'micro':     (-0.5, 0.5, 0.05, 'float'),
         'gate':      (0.05, 0.99, 0.05, 'float'),
@@ -2115,7 +2112,6 @@ class Sequencer:
             if key == 'note':       return note_name(int(v))
             if key == 'vel':        return str(v)
             if key == 'len_steps':  return f"{v}st"
-            if key == 'prob':       return f"{int(v*100)}%"
             if key == 'micro':      return f"{int(v*100):+d}%"
             if key == 'gate':       return f"{int(v*100)}%"
             if key == 'ratchet':    return f"{v}x"
@@ -2300,7 +2296,7 @@ class Sequencer:
         """Manda Bank+PC a la pista actual para audicionar, sin tocar eventos."""
         with self._lock:
             t = self.song['tracks'][self.song['cur_track']]
-            if t.get('type') != 'midi':
+            if t.get('type', 'midi') != 'midi':
                 return
             ch, port = t['channel'], t['port']
             out = self._outs[port] if port < len(self._outs) else None
