@@ -288,7 +288,7 @@ class Sequencer:
                 {'name': f'T{i+1}', 'channel': i, 'port': 0,
                  'mute': False, 'solo': False, 'events': [],
                  'type': 'midi', 'sample_dir': '', 'samples': [],
-                 'current_program': 0}
+                 'current_program': None, 'current_bank': None}
                 for i in range(8)
             ],
         }
@@ -310,6 +310,10 @@ class Sequencer:
         self._sched_seq = 0
         self._jit = []
         self._held_notes = {}  # real-time: {(ch, note): {'ev':dict, 'tick_on':int}}
+        # Notas que se están grabando ahora mismo: ya existen en el song (para
+        # verlas al instante) pero el loop no debe emitirlas, o el note_off que
+        # programaría cortaría el thru que está sonando bajo los dedos.
+        self._rec_live = set()
         # Estado per-pista vigente: port/program/bank (cambia con eventos inline)
         self._track_routing = [{'port':None, 'program':None, 'bank':None, 'vol':None}
                                 for _ in range(8)]
@@ -359,6 +363,15 @@ class Sequencer:
             for k, v in data.items():
                 self.song[k] = v
             self.dirty = False
+        # El programa/banco vigente es estado de sesión: al cargar no debe
+        # estampar nada, o la primera nota pisaría el patch que el usuario
+        # tenga puesto a mano en el sinte. Se activa al tocar el fader.
+        # En sampler sí se conserva: ahí program es qué sample, no un patch.
+        with self._lock:
+            for t in self.song['tracks']:
+                if t.get('type', 'midi') != 'sampler':
+                    t['current_program'] = None
+                    t['current_bank'] = None
         self.apply_feel(self.song.get('feel', 'CLEAN'))
 
     def push_undo(self):
@@ -629,8 +642,14 @@ class Sequencer:
                     self._chord_anchor_t = now_t
                 elif now_t - getattr(self, '_chord_anchor_t', 0) < 0.05:
                     cur_tick = self._chord_anchor_tick
+                # Igual que en step input: insertar ya, para verla al tocarla
+                with self._lock:
+                    ev = _new_note(cur_tick, self.song['resolution'], note, vel)
+                    self._apply_track_routing_to_note(ev, self.song['cur_track'])
+                    self._rec_live.add(id(ev))
+                    self._insert_event(ev, advance=False)
                 self._held_notes[(ch, note)] = {
-                    'note': note, 'vel': vel, 'tick_on': cur_tick}
+                    'note': note, 'vel': vel, 'tick_on': cur_tick, 'ev': ev}
             else:
                 # Step input: acorde si hay notas sostenidas
                 if not self._chord_held:
@@ -655,11 +674,9 @@ class Sequencer:
                     cur_tick = self._play_start_tick + int(elapsed * tps)
                     dur_ticks = max(1, cur_tick - held['tick_on'])
                     with self._lock:
-                        ev = _new_note(held['tick_on'], self.song['resolution'],
-                                        held['note'], held['vel'])
+                        ev = held['ev']
                         ev['len_ticks'] = dur_ticks
-                        self._apply_track_routing_to_note(ev, self.song['cur_track'])
-                        self._insert_event(ev, advance=False)
+                        self._rec_live.discard(id(ev))
                     _poke()
             else:
                 # Step input: soltar tecla
@@ -687,7 +704,7 @@ class Sequencer:
             if (msg[0] & 0xF0) == 0x90 and len(msg) >= 3 and msg[2] > 0:
                 samples = track.get('samples', [])
                 if samples:
-                    cur = max(0, min(len(samples)-1, track.get('current_program', 0)))
+                    cur = max(0, min(len(samples)-1, track.get('current_program') or 0))
                     sdir = track.get('sample_dir', '')
                     path = os.path.join(sdir, samples[cur])
                     self._sampler.play(path, note=msg[1], vel=msg[2])
@@ -781,7 +798,7 @@ class Sequencer:
             samples = t.get('samples', [])
             if not samples:
                 return
-            cur = t.get('current_program', 0)
+            cur = t.get('current_program') or 0
             new_idx = max(0, min(len(samples)-1, cur + delta))
             if new_idx == cur:
                 return
@@ -840,7 +857,7 @@ class Sequencer:
                     # El banco solo surte efecto si le sigue un PC
                     try:
                         self._send_bank(out, ch, v)
-                        out.send_message([0xC0|ch, int(t.get('current_program', 0))])
+                        out.send_message([0xC0|ch, int(t.get('current_program') or 0)])
                     except: pass
 
     def set_track_type(self, track_type, sample_dir=None):
@@ -1091,6 +1108,8 @@ class Sequencer:
             self._play_start_time = time.perf_counter()
             self._last_emit_tick = [self._play_start_tick - 1
                                      for _ in self.song['tracks']]
+            self._held_notes.clear()
+            self._rec_live.clear()
         threading.Thread(target=self._play_loop, daemon=True).start()
 
     def toggle_play(self):
@@ -1554,6 +1573,8 @@ class Sequencer:
 
     def _emit_range(self, track, last, cur_tick):
         for ev in track['events']:
+            if self._rec_live and id(ev) in self._rec_live:
+                continue
             et = self._eff_tick(ev['tick'])
             if last < et <= cur_tick:
                 self._emit_event(track, ev,
@@ -1794,16 +1815,18 @@ class Sequencer:
         pista. Usado por todas las rutas de inserción de notas."""
         t = self.song['tracks'][track_idx]
         ttype = t.get('type', 'midi')
-        cur_prog = t.get('current_program', 0)
-        cur_bank = t.get('current_bank', 0)
+        # None = nunca se eligió programa/banco en esta pista. Estampar un 0 ahí
+        # forzaría al sinte al patch 0 sin que nadie lo haya pedido.
+        cur_prog = t.get('current_program')
+        cur_bank = t.get('current_bank')
         if ttype == 'sampler':
-            ev['program'] = cur_prog
+            ev['program'] = cur_prog or 0
         else:  # midi
             rt = self._track_routing[track_idx]
-            if rt.get('program') != cur_prog:
+            if cur_prog is not None and rt.get('program') != cur_prog:
                 ev['program'] = cur_prog
                 rt['program'] = cur_prog
-            if rt.get('bank') != cur_bank:
+            if cur_bank is not None and rt.get('bank') != cur_bank:
                 ev['bank'] = cur_bank
                 rt['bank'] = cur_bank
 
@@ -3538,6 +3561,8 @@ function saveAs(){
 
 // ── Modal genérico (JJOS-style) ──
 let _modal = null;
+// true = el próximo dígito reemplaza el valor en vez de añadirse al final
+let _modalFresh = true;
 function curBar(){
   if(!_state || !_state.locator) return 1;
   return parseInt(_state.locator.split('.')[0], 10);
@@ -3545,6 +3570,7 @@ function curBar(){
 function curTrack(){ return _state ? (_state.cur_track+1) : 1; }
 
 function openModal(name){
+  _modalFresh = true;
   const hasSel = !!(_state && _state.sel);
   const _rangeField = {key:'use_sel', label:'RANGE',
                         value: hasSel ? 1 : 0, bool:true,
@@ -3743,6 +3769,7 @@ function modalHandle(e){
       if(!visible[vi].readonly) break;
     }
     _modal.cur = _modal.fields.indexOf(visible[vi]);
+    _modalFresh = true;
     // Si el nuevo field es note, armar captura
     const nf = visible[vi];
     if(nf && nf.note) cmd({cmd:'arm_note_capture', armed:true, clear:true});
@@ -3817,18 +3844,20 @@ function modalHandle(e){
     const mx = f.max!==undefined ? f.max : 9999;
     if(e.code && e.code.startsWith('Digit')){
       const d = e.code.slice(5);
-      let v = parseInt(String(f.value)+d, 10) || 0;
+      let v = parseInt(_modalFresh ? d : String(f.value)+d, 10) || 0;
+      _modalFresh = false;
       f.value = Math.max(mn, Math.min(mx, v));
       renderModal(); modalAudition(); e.preventDefault(); return true;
     }
     if(e.key==='Backspace'){
       const s = String(f.value);
       let v = s.length>1 ? parseInt(s.slice(0,-1),10)||0 : 0;
+      _modalFresh = false;
       f.value = Math.max(mn, Math.min(mx, v));
       renderModal(); modalAudition(); e.preventDefault(); return true;
     }
-    if(e.key==='ArrowUp'){ f.value = Math.min(mx, parseInt(f.value,10)+1); renderModal(); modalAudition(); e.preventDefault(); return true; }
-    if(e.key==='ArrowDown'){ f.value = Math.max(mn, parseInt(f.value,10)-1); renderModal(); modalAudition(); e.preventDefault(); return true; }
+    if(e.key==='ArrowUp'){ f.value = Math.min(mx, parseInt(f.value,10)+1); _modalFresh = true; renderModal(); modalAudition(); e.preventDefault(); return true; }
+    if(e.key==='ArrowDown'){ f.value = Math.max(mn, parseInt(f.value,10)-1); _modalFresh = true; renderModal(); modalAudition(); e.preventDefault(); return true; }
   }
   return true;  // bloquea cualquier otra tecla
 }
