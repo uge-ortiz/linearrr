@@ -104,6 +104,17 @@ def steps_per_bar(res, ts_num=4):
     return (TPQ * ts_num) // ticks_per_step(res)
 
 
+SCALES = {
+    'major':     [0, 2, 4, 5, 7, 9, 11],
+    'minor':     [0, 2, 3, 5, 7, 8, 10],
+    'dorian':    [0, 2, 3, 5, 7, 9, 10],
+    'pent_maj':  [0, 2, 4, 7, 9],
+    'pent_min':  [0, 3, 5, 7, 10],
+    'blues':     [0, 3, 5, 6, 7, 10],
+    'chromatic': list(range(12)),
+}
+
+
 # Ribbon fields por tipo de evento (8 slots; '' = vacío)
 RIBBON_FIELDS = {
     'note': [('NOTE','note'),('VEL','vel'),('LEN','len_steps'),
@@ -1297,16 +1308,7 @@ class Sequencer:
         elif op == 'scale_quantize':
             root = int(params.get('root', 0))   # 0..11 (C..B)
             scale = params.get('scale', 'major')
-            scales = {
-                'major':[0,2,4,5,7,9,11],
-                'minor':[0,2,3,5,7,8,10],
-                'dorian':[0,2,3,5,7,9,10],
-                'pent_maj':[0,2,4,7,9],
-                'pent_min':[0,3,5,7,10],
-                'blues':[0,3,5,6,7,10],
-                'chromatic':list(range(12)),
-            }
-            sc = scales.get(scale, scales['major'])
+            sc = SCALES.get(scale, SCALES['major'])
             for _, ev in evs_in_range:
                 if ev.get('type') != 'note': continue
                 rel = (ev['note'] - root) % 12
@@ -1373,6 +1375,52 @@ class Sequencer:
             for _, ev in evs_in_range:
                 if ev.get('type') == 'note':
                     ev['release_ms'] = ms
+        elif op == 'rand_vel':
+            lo_v = max(1, min(127, int(params.get('from_vel', 30))))
+            hi_v = max(1, min(127, int(params.get('to_vel', 120))))
+            if lo_v > hi_v:
+                lo_v, hi_v = hi_v, lo_v
+            for _, ev in evs_in_range:
+                if ev.get('type') == 'note':
+                    ev['vel'] = random.randint(lo_v, hi_v)
+        elif op == 'rand_note':
+            spread = max(1, min(24, int(params.get('note_range', 7))))
+            root = int(params.get('root', 0))
+            sc = SCALES.get(params.get('scale', 'chromatic'), SCALES['chromatic'])
+            for _, ev in evs_in_range:
+                if ev.get('type') != 'note':
+                    continue
+                n = ev['note'] + random.randint(-spread, spread)
+                rel = (n - root) % 12
+                best = min(sc, key=lambda g: min(abs(g - rel), 12 - abs(g - rel)))
+                ev['note'] = max(0, min(127, n - rel + best))
+        elif op == 'rand_len':
+            lo_l = max(1, min(16, int(params.get('len_min', 1))))
+            hi_l = max(1, min(16, int(params.get('len_max', 4))))
+            if lo_l > hi_l:
+                lo_l, hi_l = hi_l, lo_l
+            for _, ev in evs_in_range:
+                if ev.get('type') == 'note':
+                    ev['len_steps'] = random.randint(lo_l, hi_l)
+                    ev.pop('len_ticks', None)
+        elif op == 'rand_ratchet':
+            mx = max(2, min(8, int(params.get('rtch_max', 4))))
+            for _, ev in evs_in_range:
+                if ev.get('type') == 'note':
+                    ev['ratchet'] = random.randint(1, mx)
+        elif op == 'rand_sample':
+            n = len(tr.get('samples', []))
+            if n > 1:
+                for _, ev in evs_in_range:
+                    if ev.get('type') == 'note':
+                        ev['program'] = random.randrange(n)
+        elif op == 'shuffle':
+            # Permuta las alturas entre sí; el ritmo queda intacto
+            notes = [e for _, e in evs_in_range if e.get('type') == 'note']
+            pitches = [e['note'] for e in notes]
+            random.shuffle(pitches)
+            for ev, p in zip(notes, pitches):
+                ev['note'] = p
         elif op == 'chop':
             # Cada nota: hit corto + espacio antes de la siguiente.
             g = max(0.05, min(0.99, float(params.get('chop_gate', 0.30))))
@@ -2695,7 +2743,8 @@ def _api_cmd():
             params = {}
             for k in ('from_vel','to_vel','timing_ticks','vel_amount',
                        'root','percent','length_steps','shift_ticks',
-                       'chop_steps','start_pct','attack_ms','release_ms'):
+                       'chop_steps','start_pct','attack_ms','release_ms',
+                       'note_range','len_min','len_max','rtch_max'):
                 if k in data: params[k] = int(data[k])
             for k in ('scale','direction'):
                 if k in data: params[k] = str(data[k])
@@ -3552,7 +3601,9 @@ function openModal(name){
                'scale_quantize','thin','double_oct','set_length',
                'legato','gate_scale','chop',
                'reverse_sample','sample_start','attack','release',
-               'move']},
+               'move',
+               'rand_vel','rand_note','rand_len','rand_ratchet',
+               'rand_sample','shuffle']},
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
@@ -3563,18 +3614,26 @@ function openModal(name){
       {key:'shift_ticks',label:'SHIFT TICKS', value:0, min:-9999, max:9999,
        showFor:['shift']},
       {key:'from_vel', label:'VEL FROM', value: 30,  min:1, max:127,
-       showFor:['vel_ramp']},
+       showFor:['vel_ramp','rand_vel']},
       {key:'to_vel',   label:'VEL TO',   value: 120, min:1, max:127,
-       showFor:['vel_ramp']},
+       showFor:['vel_ramp','rand_vel']},
+      {key:'note_range', label:'RANGE ± SEMIS', value: 7, min:1, max:24,
+       showFor:['rand_note']},
+      {key:'len_min', label:'LEN MIN STEPS', value: 1, min:1, max:16,
+       showFor:['rand_len']},
+      {key:'len_max', label:'LEN MAX STEPS', value: 4, min:1, max:16,
+       showFor:['rand_len']},
+      {key:'rtch_max', label:'RATCHET MAX', value: 4, min:2, max:8,
+       showFor:['rand_ratchet']},
       {key:'timing_ticks',label:'TIMING ±', value: 6, min:0, max:100,
        showFor:['humanize']},
       {key:'vel_amount', label:'VEL ±', value: 10, min:0, max:64,
        showFor:['humanize']},
       {key:'root', label:'SCALE ROOT (0=C)', value: 0, min:0, max:11,
-       showFor:['scale_quantize']},
+       showFor:['scale_quantize','rand_note']},
       {key:'scale', label:'SCALE', value:0, cycle:true,
        labels:['major','minor','dorian','pent_maj','pent_min','blues','chromatic'],
-       showFor:['scale_quantize']},
+       showFor:['scale_quantize','rand_note']},
       {key:'percent', label:'THIN %', value: 30, min:1, max:99,
        showFor:['thin']},
       {key:'direction', label:'OCTAVE DIR', value:0, cycle:true,
