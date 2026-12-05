@@ -107,7 +107,7 @@ def steps_per_bar(res, ts_num=4):
 # Ribbon fields por tipo de evento (8 slots; '' = vacío)
 RIBBON_FIELDS = {
     'note': [('NOTE','note'),('VEL','vel'),('LEN','len_steps'),
-             ('PROB','prob'),('MICRO','micro'),('GATE','gate'),
+             ('VOL','vol'),('MICRO','micro'),('GATE','gate'),
              ('RTCH','ratchet'),('RDIV','rdiv'),
              ('PROG','program'),('BANK','bank')],
     'cc':   [('CC','cc'),('VAL','val'),('RAMP','ramp'),
@@ -153,7 +153,7 @@ class SamplerEngine:
             return None
 
     def play(self, path, note=60, vel=100, dur_sec=None,
-              reverse=False, start=0.0, attack_ms=0, release_ms=0):
+              reverse=False, start=0.0, attack_ms=0, release_ms=0, vol=127):
         data = self.load_sample(path)
         if data is None:
             return
@@ -164,7 +164,7 @@ class SamplerEngine:
             skip = int(start * len(data))
             data = data[skip:]
         rate = 2.0 ** ((note - 60) / 12.0)
-        gain = max(0.0, min(1.0, vel / 127.0))
+        gain = max(0.0, min(1.0, vel / 127.0)) * max(0.0, min(1.0, vol / 127.0))
         cut = None if dur_sec is None else int(dur_sec * SAMPLE_RATE * rate)
         fade_out = int(0.005 * SAMPLE_RATE * rate)
         if release_ms > 0:
@@ -208,6 +208,7 @@ class SamplerEngine:
                 if v[1] < effective_last:
                     alive.append(v)
             self.voices = alive
+        _np.clip(out, -1.0, 1.0, out=out)
         # Stereo: duplicar mono
         outdata[:, 0] = out
         if outdata.shape[1] > 1:
@@ -241,7 +242,7 @@ def _new_note(tick, res, note=60, vel=100):
             'prob':1.0, 'micro':0.0, 'gate':0.95,
             'ratchet':1, 'rdiv':1.0,
             # Cambios inline (None = no cambia):
-            'program':None, 'bank':None}
+            'program':None, 'bank':None, 'vol':None}
 
 
 def _new_cc(tick, res, cc=74, val=64, ramp=False):
@@ -271,6 +272,7 @@ class Sequencer:
             'sel': None,          # {'tick_start', 'tick_end'} o None
             'view': 'micro',      # 'micro' (1 pista detallada) | 'macro' (8 pistas zoom)
             'skin': 'modern',     # 'modern' | 'qx3'
+            'feel': 'CLEAN',        # preset de timing (FEEL_PRESETS)
             'tracks': [
                 {'name': f'T{i+1}', 'channel': i, 'port': 0,
                  'mute': False, 'solo': False, 'events': [],
@@ -298,7 +300,7 @@ class Sequencer:
         self._jit = []
         self._held_notes = {}  # real-time: {(ch, note): {'ev':dict, 'tick_on':int}}
         # Estado per-pista vigente: port/program/bank (cambia con eventos inline)
-        self._track_routing = [{'port':None, 'program':None, 'bank':None}
+        self._track_routing = [{'port':None, 'program':None, 'bank':None, 'vol':None}
                                 for _ in range(8)]
         # Sampler engine (mono shared)
         self._sampler = SamplerEngine()
@@ -346,6 +348,7 @@ class Sequencer:
             for k, v in data.items():
                 self.song[k] = v
             self.dirty = False
+        self.apply_feel(self.song.get('feel', 'CLEAN'))
 
     def push_undo(self):
         """Guarda snapshot del estado actual para undo."""
@@ -439,6 +442,30 @@ class Sequencer:
         ('nano',      'NK_IN_PORT',     'CONTROLLER'),
     ]
 
+    # Presets de feel: (wobble_ms, swing, fixed_len, machine_ppqn)
+    FEEL_PRESETS = [
+        ('CLEAN', 0.0, 0.50, False, 0),    # transparente: tick exacto, gate libre
+        ('HW',    2.0, 0.58, True,  96),   # hardware seq: wobble + swing + len fijo
+    ]
+
+    def apply_feel(self, name):
+        for n, wob, sw, fixed, ppqn in self.FEEL_PRESETS:
+            if n != name:
+                continue
+            config.HW_FEEL = n != 'CLEAN'
+            config.HW_WOBBLE_MS = wob
+            config.HW_SWING_MPC = sw
+            config.HW_FIXED_LEN = fixed
+            config.MACHINE_PPQN = ppqn
+            self.song['feel'] = n
+            return
+
+    def cycle_feel(self):
+        names = [p[0] for p in self.FEEL_PRESETS]
+        cur = self.song.get('feel', 'CLEAN')
+        idx = names.index(cur) if cur in names else 0
+        self.apply_feel(names[(idx + 1) % len(names)])
+
     def list_midi_ports(self):
         if not _HAS_RTMIDI:
             return {'in': [], 'out': []}
@@ -455,6 +482,8 @@ class Sequencer:
         ]
         rows.append({'slot': 'skin', 'label': 'SKIN',
                      'value': self.song.get('skin', 'modern').upper()})
+        rows.append({'slot': 'feel', 'label': 'FEEL',
+                     'value': self.song.get('feel', 'CLEAN')})
         return rows
 
     def cycle_port(self, slot):
@@ -701,9 +730,9 @@ class Sequencer:
             self.set_track_current_bank(val)
             _poke()
             return
-        # Faders 3-8 → fields 10-15 (libres por ahora)
+        # Faders 3-8 → fields 8-13 (fader 3 = PROG, fader 4 = BANK)
         if fbase + 2 <= cc < fbase + 8:
-            field_idx = 8 + (cc - fbase)
+            field_idx = 6 + (cc - fbase)
             with self._lock:
                 self.song['cur_field'] = field_idx
             self.edit_field(absolute=val)
@@ -797,7 +826,10 @@ class Sequencer:
                 port = t['port']
                 out = self._outs[port] if port < len(self._outs) else None
                 if out:
-                    try: out.send_message([0xB0|ch, 0, v])
+                    # El banco solo surte efecto si le sigue un PC
+                    try:
+                        self._send_bank(out, ch, v)
+                        out.send_message([0xC0|ch, int(t.get('current_program', 0))])
                     except: pass
 
     def set_track_type(self, track_type, sample_dir=None):
@@ -859,7 +891,7 @@ class Sequencer:
         if valid and self.song['cur_field'] not in valid:
             self.song['cur_field'] = valid[0]
 
-    def _sampler_play_note(self, track, ev, t0=None):
+    def _sampler_play_note(self, track, ev, t0=None, vol=None):
         """Dispara sample(s) de la pista para el NOTE event. Soporta ratchet."""
         samples = track.get('samples', [])
         if not samples:
@@ -884,6 +916,7 @@ class Sequencer:
         hit_dur = (hit_interval * gate) if gate < 0.98 else None
         # Efectos sample por evento
         sk = dict(note=note, vel=vel, dur_sec=hit_dur,
+                   vol=127 if vol is None else int(vol),
                    reverse=bool(ev.get('sample_reverse', False)),
                    start=float(ev.get('sample_start', 0.0)),
                    attack_ms=int(ev.get('attack_ms', 0)),
@@ -912,7 +945,7 @@ class Sequencer:
             chord = [e for e in track['events']
                      if e.get('type') == 'note' and e['tick'] // tps == step_t]
             for cev in chord:
-                self._sampler_play_note(track, cev)
+                self._sampler_play_note(track, cev, vol=self._track_vol(track, cev))
             return
         ch = track['channel']
         port = track['port']
@@ -925,10 +958,13 @@ class Sequencer:
                 # Routing inline antes de la nota
                 bk = ev.get('bank')
                 if bk is not None:
-                    out.send_message([0xB0 | ch, 0, bk])
+                    self._send_bank(out, ch, bk)
                 pg = ev.get('program')
                 if pg is not None:
                     out.send_message([0xC0 | ch, pg])
+                vl = self._track_vol(track, ev)
+                if vl is not None:
+                    out.send_message([0xB0 | ch, 7, int(vl)])
                 # Disparar TODAS las notas del mismo step (acorde)
                 tps = ticks_per_step(self.song['resolution'])
                 step_t = ev['tick'] // tps
@@ -943,7 +979,7 @@ class Sequencer:
             elif t == 'prog':
                 out.send_message([0xC0 | ch, ev['program']])
             elif t == 'bank':
-                out.send_message([0xB0 | ch, 0, ev['msb']])
+                self._send_bank(out, ch, ev['msb'])
         except Exception:
             pass
 
@@ -1069,7 +1105,7 @@ class Sequencer:
             self.song['locator_tick'] = 0
             self._sync_event_from_locator()
             # Reset routing per-pista (próximos NOTE re-aplican sus cambios)
-            self._track_routing = [{'port':None, 'program':None, 'bank':None}
+            self._track_routing = [{'port':None, 'program':None, 'bank':None, 'vol':None}
                                     for _ in range(8)]
             if self.running:
                 self._play_start_tick = 0
@@ -1412,6 +1448,21 @@ class Sequencer:
         q = TPQ // ppqn if ppqn else 1
         return tick - tick % q if q > 1 else tick
 
+    def _hw_offset_sec(self, tick):
+        """Offset de tiempo (s) para feel hardware: swing MPC + wobble."""
+        if not getattr(config, 'HW_FEEL', False):
+            return 0.0
+        off = 0.0
+        swing = float(getattr(config, 'HW_SWING_MPC', 0.5))
+        if swing > 0.5:
+            tp16 = TPQ // 4
+            if (tick // tp16) % 2 == 1:   # off-beat 16th
+                off += ((swing - 0.5) * 2 * tp16) / self._ticks_per_sec()
+        wob = float(getattr(config, 'HW_WOBBLE_MS', 0.0))
+        if wob > 0:
+            off += random.uniform(-wob, wob) / 1000.0
+        return off
+
     def _schedule(self, t, fn, *args, **kw):
         self._sched_seq += 1
         heapq.heappush(self._sched, (t, self._sched_seq, fn, args, kw))
@@ -1457,7 +1508,8 @@ class Sequencer:
         for ev in track['events']:
             et = self._eff_tick(ev['tick'])
             if last < et <= cur_tick:
-                self._emit_event(track, ev, self._time_at(et))
+                self._emit_event(track, ev,
+                                 self._time_at(et) + self._hw_offset_sec(ev['tick']))
 
     def _next_event_time(self, audible, cur_tick):
         nxt = None
@@ -1508,10 +1560,19 @@ class Sequencer:
                              last_poke + self.POKE_SEC)
         self._flush_sched()
 
+    def _track_vol(self, track, ev):
+        """Volumen vigente: el del evento si lo trae, si no el último fijado."""
+        ti = self.song['tracks'].index(track) if track in self.song['tracks'] else 0
+        rt = self._track_routing[ti]
+        v = ev.get('vol')
+        if v is not None:
+            rt['vol'] = int(v)
+        return rt.get('vol')
+
     def _emit_event(self, track, ev, t0):
         # Track tipo sampler: dispara sample local en lugar de MIDI
         if track.get('type') == 'sampler' and ev.get('type') == 'note':
-            self._sampler_play_note(track, ev, t0)
+            self._sampler_play_note(track, ev, t0, self._track_vol(track, ev))
             return
         self._log_jitter(t0)
         ch = track['channel']
@@ -1523,13 +1584,21 @@ class Sequencer:
         ti = self.song['tracks'].index(track) if track in self.song['tracks'] else 0
         rt = self._track_routing[ti]
         if ev.get('type') == 'note':
+            new_vol = ev.get('vol')
+            if new_vol is not None and new_vol != rt.get('vol'):
+                rt['vol'] = new_vol
+                try: out.send_message([0xB0|ch, 7, int(new_vol)])
+                except: pass
             new_bank = ev.get('bank')
             new_prog = ev.get('program')
-            if new_bank is not None and new_bank != rt.get('bank'):
+            bank_changed = new_bank is not None and new_bank != rt.get('bank')
+            if bank_changed:
                 rt['bank'] = new_bank
-                try: out.send_message([0xB0|ch, 0, new_bank])
-                except: pass
-            if new_prog is not None and new_prog != rt.get('program'):
+                self._send_bank(out, ch, new_bank)
+            # Tras un cambio de banco hay que reenviar el PC o el sinte lo ignora
+            if new_prog is None and bank_changed:
+                new_prog = rt.get('program')
+            if new_prog is not None and (bank_changed or new_prog != rt.get('program')):
                 rt['program'] = new_prog
                 try: out.send_message([0xC0|ch, new_prog])
                 except: pass
@@ -1542,6 +1611,8 @@ class Sequencer:
             ratchet = max(1, int(ev.get('ratchet', 1)))
             rdiv = max(0.05, float(ev.get('rdiv', 1.0)))
             gate = max(0.05, min(0.99, ev.get('gate', 0.95)))
+            if getattr(config, 'HW_FIXED_LEN', False):
+                gate = 0.99
             # Duración total del evento (SIN aplicar gate aún)
             if 'len_ticks' in ev and ev['len_ticks']:
                 total_sec = ev['len_ticks'] / self._ticks_per_sec()
@@ -1572,7 +1643,7 @@ class Sequencer:
                 pass
         elif t == 'bank':
             try:
-                out.send_message([0xB0 | ch, 0, ev['msb']])
+                self._send_bank(out, ch, ev['msb'])
             except Exception:
                 pass
 
@@ -1866,6 +1937,7 @@ class Sequencer:
         'vel':       (1, 127, 1, 'int'),
         'len_steps': (1, 64, 1, 'int'),
         'prob':      (0.0, 1.0, 0.05, 'float'),
+        'vol':       (0, 127, 1, 'int'),
         'micro':     (-0.5, 0.5, 0.05, 'float'),
         'gate':      (0.05, 0.99, 0.05, 'float'),
         'ratchet':   (1, 16, 1, 'int'),
@@ -1877,6 +1949,32 @@ class Sequencer:
         'msb':       (0, 127, 1, 'int'),
         'bank':      (0, 127, 1, 'int'),
     }
+
+    # Campos que admiten "sin fijar" (heredan del último valor vigente)
+    _NULLABLE_FIELDS = ('vol', 'program', 'bank')
+    _FIELD_DEFAULTS = {'len_steps': 1, 'micro': 0.0, 'gate': 0.95,
+                       'ratchet': 1, 'rdiv': 1.0, 'vel': 100, 'ramp': False}
+
+    def clear_field(self):
+        """Borra el valor del campo enfocado: a None si hereda, si no al default."""
+        with self._lock:
+            ev = self._selected_event()
+            if not ev:
+                return
+            fields = RIBBON_FIELDS.get(ev.get('type', 'note'), [])
+            fi = self.song['cur_field']
+            if fi >= len(fields):
+                return
+            lbl, key = fields[fi]
+            if not lbl or key == '_':
+                return
+            if key in self._NULLABLE_FIELDS:
+                ev[key] = None
+            elif key in self._FIELD_DEFAULTS:
+                ev[key] = self._FIELD_DEFAULTS[key]
+            else:
+                return
+            self.dirty = True
 
     def edit_field(self, delta=0, absolute=None):
         """Edita el campo enfocado (cur_field) del evento seleccionado."""
@@ -1899,7 +1997,9 @@ class Sequencer:
             rng = self._FIELD_RANGES.get(key)
             if not rng:
                 return
-            if cur is None and key in ('program','bank'):
+            if cur is None and key == 'vol':
+                cur = 127          # sin fijar = nivel pleno; el primer '-' ya baja
+            elif cur is None and key in ('program','bank'):
                 cur = 0
             elif cur is None:
                 return
@@ -1980,7 +2080,7 @@ class Sequencer:
                               note_name(ev['note']),
                               f"V{ev['vel']}",
                               f"{ev.get('len_steps',1)}st",
-                              f"{int(ev['prob']*100)}%",
+                              str(ev['vol']) if ev.get('vol') is not None else '·',
                               f"{int(ev['micro']*100):+d}%",
                               f"{int(ev['gate']*100)}%",
                               f"{ev.get('ratchet',1)}x",
@@ -2009,7 +2109,7 @@ class Sequencer:
 
     def _fmt_ribbon_val(self, ev_type, key, v):
         if key == '_': return '—'
-        if v is None and key in ('port','program','bank'): return '—'
+        if v is None and key in ('port','program','bank','vol'): return '—'
         if v is None: return '—'
         if ev_type == 'note':
             if key == 'note':       return note_name(int(v))
@@ -2169,16 +2269,54 @@ class Sequencer:
             evs = self.song['tracks'][ct]['events']
             if idx == -1:
                 idx = self.song.get('cur_event', -1)
-            if not (0 <= idx < len(evs)):
+            if not (0 <= idx < len(evs)) or evs[idx].get('type') != 'note':
+                self._flash_label = 'SIN NOTA EN EL CURSOR'
+                self._flash_ts = time.time()
                 return
             ev = evs[idx]
-            if ev.get('type') != 'note':
-                return
             if key in ('program', 'bank'):
                 if value is not None:
                     value = max(0, min(127, int(value)))
                 ev[key] = value
+                self._flash_label = (f"{key.upper()} {value}" if value is not None
+                                      else f"{key.upper()} —")
+                self._flash_ts = time.time()
             self.dirty = True
+
+    def _send_bank(self, out, ch, value):
+        """Bank Select por el CC que espere el sinte (config.BANK_SELECT_CC)."""
+        v = max(0, min(127, int(value)))
+        mode = getattr(config, 'BANK_SELECT_CC', 0)
+        try:
+            if mode == 'both':
+                out.send_message([0xB0 | ch, 0, 0])
+                out.send_message([0xB0 | ch, 32, v])
+            else:
+                out.send_message([0xB0 | ch, int(mode), v])
+        except Exception:
+            pass
+
+    def preview_routing(self, program, bank):
+        """Manda Bank+PC a la pista actual para audicionar, sin tocar eventos."""
+        with self._lock:
+            t = self.song['tracks'][self.song['cur_track']]
+            if t.get('type') != 'midi':
+                return
+            ch, port = t['channel'], t['port']
+            out = self._outs[port] if port < len(self._outs) else None
+            if not out:
+                return
+            try:
+                self._send_bank(out, ch, bank)
+                out.send_message([0xC0 | ch, max(0, min(127, int(program)))])
+            except Exception:
+                pass
+
+    def set_routing_both(self, program, bank, prog_only=False):
+        """Setea program (y opcionalmente bank) inline en el NOTE del cursor."""
+        self.set_routing(-1, 'program', program)
+        if not prog_only:
+            self.set_routing(-1, 'bank', bank)
 
     def select_event(self, idx, field=None):
         """Selecciona evento por índice + opcionalmente field (para clicks)."""
@@ -2272,6 +2410,8 @@ class Sequencer:
                 'track_sample_dir': self.song['tracks'][ct].get('sample_dir', ''),
                 'track_samples': self.song['tracks'][ct].get('samples', []),
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
+                'ev_program': (self._selected_event() or {}).get('program'),
+                'ev_bank': (self._selected_event() or {}).get('bank'),
                 'flash': self._flash_label if (time.time() - self._flash_ts) < 1.5 else '',
                 'modal_capture_armed': self._modal_capture_armed,
                 'modal_captured_note': self._modal_captured_note,
@@ -2388,9 +2528,10 @@ def _api_song():
 
 _MUTATING_CMDS = {'insert_note','insert_cc','insert_prog','insert_bank',
                    'delete','delete_event','copy','paste','duplicate','edit',
+                   'clear_field',
                    'transpose','insert_bars','delete_bars','quantize',
                    'copy_range','loop_range','erase_range','transform',
-                   'set_routing','set_track_type','set_track_port',
+                   'set_routing','set_routing_both','set_track_type','set_track_port',
                    'toggle_mute','toggle_solo','goto_bar','set_bpm',
                    'new','toggle_triplet','toggle_dotted','set_res',
                    'res'}
@@ -2420,6 +2561,12 @@ def _api_cmd():
         _seq._modal_capture_armed = bool(data.get('armed', True))
         if data.get('clear', False):
             _seq._modal_captured_note = None
+    elif cmd == 'preview_routing':
+        _seq.preview_routing(int(data.get('program', 0)), int(data.get('bank', 0)))
+    elif cmd == 'set_routing_both':
+        _seq.set_routing_both(int(data.get('program', 0)),
+                               int(data.get('bank', 0)),
+                               prog_only=str(data.get('apply', '')).upper().startswith('PROG'))
     elif cmd == 'set_routing':
         v = data.get('value')
         _seq.set_routing(int(data.get('idx', 0)),
@@ -2482,6 +2629,8 @@ def _api_cmd():
         slot = data.get('slot', '')
         if slot == 'skin':
             _seq.cycle_skin()
+        elif slot == 'feel':
+            _seq.cycle_feel()
         else:
             _seq.cycle_port(slot)
     elif cmd == 'toggle_macro':
@@ -2505,6 +2654,8 @@ def _api_cmd():
         _seq.insert_bank(int(data.get('msb', 0)))
     elif cmd == 'edit':
         _seq.edit_field(delta=int(data.get('delta', 0)))
+    elif cmd == 'clear_field':
+        _seq.clear_field()
     elif cmd == 'toggle_record':
         _seq.toggle_record()
     elif cmd == 'play':
@@ -2937,7 +3088,7 @@ body.view-macro #trk-tabs{display:none}
 
   <div id="evlist-hdr">
     <div>LOC</div><div></div><div>NOTE</div><div>VEL</div><div>LEN</div>
-    <div>PROB</div><div>MICRO</div><div>GATE</div><div>RTCH</div><div>RDIV</div>
+    <div>VOL</div><div>MICRO</div><div>GATE</div><div>RTCH</div><div>RDIV</div>
     <div class="routing">PROG</div><div class="routing">BANK</div>
   </div>
   <div id="evlist"></div>
@@ -3033,7 +3184,7 @@ function renderEvents(evs, curRow, curField, followRow){
     c.innerHTML='<div class="ev-empty">— NO EVENTS · TOCA UNA NOTA MIDI —</div>';
     return;
   }
-  // Field index → columna (LOC=0, KIND=1, NOTE=2, VEL=3, LEN=4, PROB=5, MICRO=6, GATE=7, RTCH=8, RDIV=9)
+  // Field index → columna (LOC=0, KIND=1, NOTE=2, VEL=3, LEN=4, VOL=5, MICRO=6, GATE=7, RTCH=8, RDIV=9)
   const fieldToCol={0:2, 1:3, 2:4, 3:5, 4:6, 5:7, 6:8, 7:9, 8:10, 9:11};
   let curCount = 0;
   evs.forEach((ev,i)=>{
@@ -3084,6 +3235,12 @@ function renderConf(settings){
     el.onclick = ()=> cmd({cmd:'cycle_port', slot:s.slot});
     rows.appendChild(el);
   });
+}
+function modalAudition(){
+  if(!_modal || _modal.cmd !== 'set_routing_both') return;
+  const get = k => { const f = _modal.fields.find(x=>x.key===k);
+                      return f ? parseInt(f.value,10)||0 : 0; };
+  cmd({cmd:'preview_routing', program:get('program'), bank:get('bank')});
 }
 function toggleConf(){
   _confOpen = !_confOpen;
@@ -3367,6 +3524,14 @@ function openModal(name){
       {key:'times',    label:'TIMES',    value: 2,   min:1},
       {key:'mode',     label:'MODE',     value: 0, bool:true, labels:['MERGE','REPLACE']},
     ]};
+  } else if(name === 'routing'){
+    const pg = _state && _state.ev_program;
+    const bk = _state && _state.ev_bank;
+    _modal = {cmd:'set_routing_both', title:'PROGRAM / BANK', cur:0, fields:[
+      {key:'program', label:'PROGRAM', value: pg==null ? 0 : pg, min:0, max:127},
+      {key:'bank',    label:'BANK',    value: bk==null ? 0 : bk, min:0, max:127},
+      {key:'apply',   label:'APPLY',   value: 0, bool:true, labels:['BOTH','PROG ONLY']},
+    ]};
   } else if(name === 'loop_play'){
     const b = curBar();
     _modal = {cmd:'set_loop_playback', title:'LOOP PLAYBACK', cur:0, fields:[
@@ -3599,16 +3764,16 @@ function modalHandle(e){
       const d = e.code.slice(5);
       let v = parseInt(String(f.value)+d, 10) || 0;
       f.value = Math.max(mn, Math.min(mx, v));
-      renderModal(); e.preventDefault(); return true;
+      renderModal(); modalAudition(); e.preventDefault(); return true;
     }
     if(e.key==='Backspace'){
       const s = String(f.value);
       let v = s.length>1 ? parseInt(s.slice(0,-1),10)||0 : 0;
       f.value = Math.max(mn, Math.min(mx, v));
-      renderModal(); e.preventDefault(); return true;
+      renderModal(); modalAudition(); e.preventDefault(); return true;
     }
-    if(e.key==='ArrowUp'){ f.value = Math.min(mx, parseInt(f.value,10)+1); renderModal(); e.preventDefault(); return true; }
-    if(e.key==='ArrowDown'){ f.value = Math.max(mn, parseInt(f.value,10)-1); renderModal(); e.preventDefault(); return true; }
+    if(e.key==='ArrowUp'){ f.value = Math.min(mx, parseInt(f.value,10)+1); renderModal(); modalAudition(); e.preventDefault(); return true; }
+    if(e.key==='ArrowDown'){ f.value = Math.max(mn, parseInt(f.value,10)-1); renderModal(); modalAudition(); e.preventDefault(); return true; }
   }
   return true;  // bloquea cualquier otra tecla
 }
@@ -3697,6 +3862,9 @@ document.addEventListener('keydown', e=>{
       if(e.shiftKey) saveAs(); else cmd({cmd:'save'});
       e.preventDefault();
     }
+    else if(e.key==='Backspace' || e.key==='Delete'){
+      cmd({cmd:'clear_field'}); e.preventDefault();
+    }
     else if(e.key==='o' || e.key==='O'){ openFile(); e.preventDefault(); }
     else if(e.key==='l' || e.key==='L'){ cmd({cmd:'toggle_loop'}); e.preventDefault(); }
     else if(e.altKey && (e.key==='n' || e.key==='N' || e.code==='KeyN')){
@@ -3753,7 +3921,11 @@ document.addEventListener('keydown', e=>{
     else cmd({cmd:'delete', all: e.shiftKey});
     e.preventDefault();
   }
-  else if(e.code==='KeyP'){ _barMode='P'; _barBuf=''; showBar(); console.log('[BAR] P'); e.preventDefault(); }
+  else if(e.code==='KeyP'){
+    if(e.shiftKey){ _barMode='P'; _barBuf=''; showBar(); }
+    else openModal('routing');
+    e.preventDefault();
+  }
   else if(e.code==='KeyO'){ _barMode='O'; _barBuf=''; showBar(); console.log('[BAR] O'); e.preventDefault(); }
   else if(e.code==='KeyK'){ cmd({cmd:'insert_cc'}); e.preventDefault(); }
   else if(e.key==='i' || e.key==='I'){ _barMode='I'; _barBuf=''; showBar(); e.preventDefault(); }
@@ -3765,7 +3937,11 @@ document.addEventListener('keydown', e=>{
   }
   else if(e.code==='KeyX'){ openModal('transform'); e.preventDefault(); }
   else if(e.code==='KeyC'){ openModal('copy'); e.preventDefault(); }
-  else if(e.code==='KeyB'){ openModal('loop'); e.preventDefault(); }
+  else if(e.code==='KeyB'){
+    if(e.shiftKey){ _barMode='B'; _barBuf=''; showBar(); }
+    else openModal('loop');
+    e.preventDefault();
+  }
   else if(e.code==='KeyL'){ openModal('loop_play'); e.preventDefault(); }
   else if(e.code==='KeyE'){ openModal('erase'); e.preventDefault(); }
   else if(e.key==='q'){ cmd({cmd:'quantize', all:false}); e.preventDefault(); }
