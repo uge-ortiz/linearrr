@@ -14,3 +14,6 @@ NK_BPM_CC     = 19
 
 BPM = 120
 FLASK_PORT = 5002
+
+MACHINE_PPQN = 0     # 0 = off; 96 = rejilla MMT-8/MPC60, 24 = TR/DIN sync
+TIMING_LOG = False   # imprime jitter (ms) cada 200 eventos

@@ -3,14 +3,18 @@
 Fase 3: step input MIDI + copy/erase/duplicate evento.
 """
 import os
+import sys
 import json
 import time
+import heapq
 import copy
 import random
 import threading
 from flask import Flask, Response, request
 
 import config
+
+sys.setswitchinterval(0.0005)
 
 # nanoKONTROL2 transport CCs (estándar Korg)
 NK_PLAY = 41
@@ -288,6 +292,10 @@ class Sequencer:
         self._play_start_tick = 0
         self._play_start_time = 0.0
         self._last_emit_tick = [-1] * 8   # por pista
+        self._play_gen = 0
+        self._sched = []
+        self._sched_seq = 0
+        self._jit = []
         self._held_notes = {}  # real-time: {(ch, note): {'ev':dict, 'tick_on':int}}
         # Estado per-pista vigente: port/program/bank (cambia con eventos inline)
         self._track_routing = [{'port':None, 'program':None, 'bank':None}
@@ -671,7 +679,7 @@ class Sequencer:
         # BPM knob (CC 19)
         if cc == getattr(config, 'NK_BPM_CC', 19):
             with self._lock:
-                self.song['bpm'] = round(30 + (val / 127.0) * 210, 1)
+                self._apply_bpm(round(30 + (val / 127.0) * 210, 1))
             _poke()
             return
         # Knobs (CC 11-18) → fields 0-7
@@ -851,7 +859,7 @@ class Sequencer:
         if valid and self.song['cur_field'] not in valid:
             self.song['cur_field'] = valid[0]
 
-    def _sampler_play_note(self, track, ev):
+    def _sampler_play_note(self, track, ev, t0=None):
         """Dispara sample(s) de la pista para el NOTE event. Soporta ratchet."""
         samples = track.get('samples', [])
         if not samples:
@@ -884,6 +892,8 @@ class Sequencer:
             delay = r * hit_interval
             if delay == 0:
                 self._sampler.play(path, **sk)
+            elif t0 is not None:
+                self._schedule(t0 + delay, self._sampler.play, path, **sk)
             else:
                 threading.Timer(delay, self._sampler.play,
                                 args=(path,), kwargs=dict(sk)).start()
@@ -1029,6 +1039,7 @@ class Sequencer:
             if self.running:
                 return
             self.running = True
+            self._play_gen += 1
             self._play_start_tick = self.song['locator_tick']
             self._play_start_time = time.perf_counter()
             self._last_emit_tick = [self._play_start_tick - 1
@@ -1101,7 +1112,14 @@ class Sequencer:
 
     def set_bpm(self, bpm):
         with self._lock:
-            self.song['bpm'] = max(20.0, min(300.0, float(bpm)))
+            self._apply_bpm(max(20.0, min(300.0, float(bpm))))
+
+    def _apply_bpm(self, bpm):
+        if self.running:
+            tick = self._tick_at(time.perf_counter())
+            self._play_start_time = self._time_at(tick)
+            self._play_start_tick = tick
+        self.song['bpm'] = bpm
 
     def quantize(self, all_tracks=False):
         """Snap eventos al grid de la resolución actual. Sobre selección si hay,
@@ -1378,48 +1396,124 @@ class Sequencer:
     def _ticks_per_sec(self):
         return self.song['bpm'] * TPQ / 60.0
 
+    SPIN_SEC = 0.0015
+    MAX_SLEEP = 0.005
+    POKE_SEC = 0.016
+
+    def _tick_at(self, t):
+        return self._play_start_tick + int(
+            (t - self._play_start_time) * self._ticks_per_sec() + 1e-6)
+
+    def _time_at(self, tick):
+        return self._play_start_time + (tick - self._play_start_tick) / self._ticks_per_sec()
+
+    def _eff_tick(self, tick):
+        ppqn = getattr(config, 'MACHINE_PPQN', 0)
+        q = TPQ // ppqn if ppqn else 1
+        return tick - tick % q if q > 1 else tick
+
+    def _schedule(self, t, fn, *args, **kw):
+        self._sched_seq += 1
+        heapq.heappush(self._sched, (t, self._sched_seq, fn, args, kw))
+
+    def _run_due(self, now):
+        while self._sched and self._sched[0][0] <= now:
+            t, _, fn, args, kw = heapq.heappop(self._sched)
+            self._log_jitter(t)
+            fn(*args, **kw)
+
+    def _flush_sched(self):
+        pending, self._sched = self._sched, []
+        for _, _, fn, args, kw in pending:
+            if fn == self._note_off:
+                fn(*args, **kw)
+
+    def _log_jitter(self, t_ideal):
+        if not getattr(config, 'TIMING_LOG', False):
+            return
+        self._jit.append((time.perf_counter() - t_ideal) * 1000)
+        if len(self._jit) >= 200:
+            j = sorted(self._jit)
+            print(f"[TIMING] n={len(j)} mean={sum(j)/len(j):.3f}ms "
+                  f"p99={j[int(len(j)*0.99)]:.3f}ms max={j[-1]:.3f}ms")
+            self._jit = []
+
+    def _wrap_loop(self, cur_tick, now):
+        sel = self.song['sel']
+        if not (self.loop_on and sel is not None and cur_tick >= sel['tick_end']):
+            return cur_tick
+        wrap_t = self._time_at(sel['tick_end'])
+        self._play_start_tick = sel['tick_start']
+        self._play_start_time = wrap_t
+        self._last_emit_tick = [sel['tick_start'] - 1 for _ in self.song['tracks']]
+        return self._tick_at(now)
+
+    def _audible(self, tracks):
+        any_solo = any(t.get('solo') for t in tracks)
+        return [(ti, t) for ti, t in enumerate(tracks)
+                if not t['mute'] and not (any_solo and not t.get('solo'))]
+
+    def _emit_range(self, track, last, cur_tick):
+        for ev in track['events']:
+            et = self._eff_tick(ev['tick'])
+            if last < et <= cur_tick:
+                self._emit_event(track, ev, self._time_at(et))
+
+    def _next_event_time(self, audible, cur_tick):
+        nxt = None
+        for _, track in audible:
+            for ev in track['events']:
+                et = self._eff_tick(ev['tick'])
+                if et > cur_tick and (nxt is None or et < nxt):
+                    nxt = et
+        sel = self.song['sel']
+        if self.loop_on and sel is not None and sel['tick_end'] > cur_tick:
+            nxt = sel['tick_end'] if nxt is None else min(nxt, sel['tick_end'])
+        cands = [] if nxt is None else [self._time_at(nxt)]
+        if self._sched:
+            cands.append(self._sched[0][0])
+        return min(cands) if cands else None
+
+    def _wait_until(self, music_t, poke_t):
+        if music_t is None or poke_t < music_t:
+            time.sleep(max(0.0, min(poke_t - time.perf_counter(), self.MAX_SLEEP)))
+            return
+        remain = music_t - time.perf_counter()
+        if remain > self.SPIN_SEC:
+            time.sleep(min(remain - self.SPIN_SEC, self.MAX_SLEEP))
+            return
+        while time.perf_counter() < music_t:
+            time.sleep(0)
+
     def _play_loop(self):
+        gen = self._play_gen
+        self._sched = []
         last_poke = 0.0
-        while self.running:
-            tps = self._ticks_per_sec()
-            elapsed = time.perf_counter() - self._play_start_time
-            cur_tick = self._play_start_tick + int(elapsed * tps)
-            # Loop sobre selección si loop_on + sel activa
+        while self.running and gen == self._play_gen:
+            now = time.perf_counter()
+            self._run_due(now)
             with self._lock:
-                sel = self.song['sel']
-                loop = self.loop_on and sel is not None
-                if loop and cur_tick >= sel['tick_end']:
-                    self._play_start_tick = sel['tick_start']
-                    self._play_start_time = time.perf_counter()
-                    self._last_emit_tick = [sel['tick_start'] - 1
-                                             for _ in self.song['tracks']]
-                    cur_tick = sel['tick_start']
+                cur_tick = self._wrap_loop(self._tick_at(now), now)
                 tracks = list(self.song['tracks'])
-            # Solo logic: si alguna pista tiene solo, las que no lo tengan se silencian
-            any_solo = any(t.get('solo') for t in tracks)
-            for ti, track in enumerate(tracks):
-                if track['mute']:
-                    continue
-                if any_solo and not track.get('solo'):
-                    continue
-                last = self._last_emit_tick[ti]
-                for ev in track['events']:
-                    if last < ev['tick'] <= cur_tick:
-                        self._emit_event(track, ev)
-                self._last_emit_tick[ti] = cur_tick
+            audible = self._audible(tracks)
+            for ti, track in audible:
+                self._emit_range(track, self._last_emit_tick[ti], cur_tick)
+            self._last_emit_tick = [cur_tick for _ in tracks]
             with self._lock:
                 self.song['locator_tick'] = cur_tick
-            now = time.perf_counter()
-            if now - last_poke > 0.016:   # ~60fps de poke a SSE
+            if now - last_poke > self.POKE_SEC:
                 _poke()
                 last_poke = now
-            time.sleep(0.003)
+            self._wait_until(self._next_event_time(audible, cur_tick),
+                             last_poke + self.POKE_SEC)
+        self._flush_sched()
 
-    def _emit_event(self, track, ev):
+    def _emit_event(self, track, ev, t0):
         # Track tipo sampler: dispara sample local en lugar de MIDI
         if track.get('type') == 'sampler' and ev.get('type') == 'note':
-            self._sampler_play_note(track, ev)
+            self._sampler_play_note(track, ev, t0)
             return
+        self._log_jitter(t0)
         ch = track['channel']
         port = track['port']
         out = self._outs[port] if port < len(self._outs) else None
@@ -1459,15 +1553,13 @@ class Sequencer:
             hit_interval = (total_sec / ratchet) * rdiv
             hit_dur = max(0.005, hit_interval * gate)
             for r in range(ratchet):
-                delay = r * hit_interval
-                if delay == 0:
+                t_on = t0 + r * hit_interval
+                if r == 0:
                     try: out.send_message([0x90 | ch, note, vel])
                     except: return
                 else:
-                    threading.Timer(delay, self._send_note_on,
-                                    args=(out, ch, note, vel)).start()
-                threading.Timer(delay + hit_dur, self._note_off,
-                                args=(out, ch, note)).start()
+                    self._schedule(t_on, self._send_note_on, out, ch, note, vel)
+                self._schedule(t_on + hit_dur, self._note_off, out, ch, note)
         elif t == 'cc':
             try:
                 out.send_message([0xB0 | ch, ev['cc'], ev['val']])
