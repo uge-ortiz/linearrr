@@ -6,6 +6,7 @@ RESOURCES = ['config.py'] + (['font'] if os.path.isdir('font') else [])
 
 OPTIONS = {
     'argv_emulation': False,
+    'iconfile': 'linearrr.icns',
     'packages': ['flask', 'jinja2', 'werkzeug', 'rtmidi', 'webview', 'numpy',
                  # dylibs de PortAudio y libsndfile viven en estos paquetes
                  '_sounddevice_data', '_soundfile_data'],
