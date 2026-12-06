@@ -294,6 +294,7 @@ class Sequencer:
         }
         self.running = False
         self.recording = False
+        self.ev_filter = 'all'  # vista de lista: all | note | cc
         self._retro_buf = []   # [{'note','vel','tick','t','len'}] tocado en play sin REC
         self._retro_stop_t = None
         self.loop_on = False
@@ -1017,7 +1018,7 @@ class Sequencer:
         tps = ticks_per_step(res)
         loc_step = self.song['locator_tick'] // tps
         for i, ev in enumerate(evs):
-            if ev['tick'] // tps == loc_step:
+            if ev['tick'] // tps == loc_step and self._ev_visible(ev):
                 if self.song['cur_event'] != i:
                     self.song['cur_event'] = i
                     self._clamp_cur_field()
@@ -1138,8 +1139,8 @@ class Sequencer:
             cur = self.song['cur_event']
             cur_step = evs[cur]['tick'] // tps
             same = [i for i, ev in enumerate(evs)
-                    if ev['tick'] // tps == cur_step]
-            if len(same) <= 1:
+                    if ev['tick'] // tps == cur_step and self._ev_visible(ev)]
+            if len(same) <= 1 or cur not in same:
                 return
             idx = same.index(cur)
             d = 1 if direction == 'next' else -1
@@ -1195,6 +1196,29 @@ class Sequencer:
                 return
             idx = valid.index(cur)
             self.song['cur_field'] = valid[(idx + d) % len(valid)]
+
+    EV_FILTERS = ['all', 'note', 'cc']
+
+    def _ev_visible(self, ev):
+        f = self.ev_filter
+        if f == 'all':
+            return True
+        return (ev.get('type') == 'cc') == (f == 'cc')
+
+    def cycle_ev_filter(self):
+        with self._lock:
+            i = self.EV_FILTERS.index(self.ev_filter)
+            self.ev_filter = self.EV_FILTERS[(i + 1) % len(self.EV_FILTERS)]
+            self._flash_label = {'all': 'VER: TODO', 'note': 'VER: NOTAS',
+                                 'cc': 'VER: CC'}[self.ev_filter]
+            self._flash_ts = time.time()
+            evs = self.song['tracks'][self.song['cur_track']]['events']
+            tps = ticks_per_step(self.song['resolution'])
+            loc_step = self.song['locator_tick'] // tps
+            self.song['cur_event'] = next(
+                (i for i, ev in enumerate(evs)
+                 if ev['tick'] // tps == loc_step and self._ev_visible(ev)), -1)
+            self._clamp_cur_field()
 
     RETRO_MAX = 4000
 
@@ -2619,6 +2643,8 @@ class Sequencer:
         sel = self.song['sel']
         by_tick = {}
         for idx, ev in enumerate(evs):
+            if not self._ev_visible(ev):
+                continue
             # Snap visual a step contenedor (mantiene tick real intacto en evento)
             step_tick = (ev['tick'] // tps) * tps
             by_tick.setdefault(step_tick, []).append((idx, ev))
@@ -2688,6 +2714,7 @@ class Sequencer:
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
                 'ev_program': (self._selected_event() or {}).get('program'),
                 'ev_bank': (self._selected_event() or {}).get('bank'),
+                'ev_filter': self.ev_filter,
                 'flash': self._flash_label if (time.time() - self._flash_ts) < 1.5 else '',
                 'modal_capture_armed': self._modal_capture_armed,
                 'modal_captured_note': self._modal_captured_note,
@@ -2996,6 +3023,8 @@ def _api_cmd():
         _seq.edit_field(delta=int(data.get('delta', 0)))
     elif cmd == 'clear_field':
         _seq.clear_field()
+    elif cmd == 'cycle_ev_filter':
+        _seq.cycle_ev_filter()
     elif cmd == 'retro_capture':
         _seq.retro_capture()
     elif cmd == 'toggle_record':
@@ -3762,7 +3791,8 @@ function applyState(s){
     _animTick0 = s.locator_tick;
   }
   document.getElementById('hdr-bpm').textContent=String(Math.round(s.bpm));
-  document.getElementById('hdr-res').textContent='1/'+String(s.resolution);
+  document.getElementById('hdr-res').textContent='1/'+String(s.resolution)
+    + (s.ev_filter && s.ev_filter!=='all' ? ' · '+(s.ev_filter==='cc'?'CC':'NOTE') : '');
   const loc=document.getElementById('hdr-locator');
   loc.textContent=s.locator;
   loc.classList.toggle('playing', !!s.running);
@@ -4274,6 +4304,7 @@ document.addEventListener('keydown', e=>{
   }
   else if(e.code==='KeyO'){ _barMode='O'; _barBuf=''; showBar(); console.log('[BAR] O'); e.preventDefault(); }
   else if(e.code==='KeyK'){ cmd({cmd:'insert_cc'}); e.preventDefault(); }
+  else if(e.code==='KeyF'){ cmd({cmd:'cycle_ev_filter'}); e.preventDefault(); }
   else if(e.key==='i' || e.key==='I'){ _barMode='I'; _barBuf=''; showBar(); e.preventDefault(); }
   else if(e.code==='KeyT'){ cmd({cmd:'toggle_triplet'}); e.preventDefault(); }
   else if(e.code==='Period'){ cmd({cmd:'toggle_dotted'}); e.preventDefault(); }
