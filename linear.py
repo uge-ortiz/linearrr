@@ -314,6 +314,9 @@ class Sequencer:
         # verlas al instante) pero el loop no debe emitirlas, o el note_off que
         # programaría cortaría el thru que está sonando bajo los dedos.
         self._rec_live = set()
+        self._audition_note = None   # nota sonando por audición de patch
+        self._nano_gesture_cc = None
+        self._nano_gesture_ts = 0.0
         # Estado per-pista vigente: port/program/bank (cambia con eventos inline)
         self._track_routing = [{'port':None, 'program':None, 'bank':None, 'vol':None}
                                 for _ in range(8)]
@@ -720,6 +723,19 @@ class Sequencer:
         except Exception:
             pass
 
+    NANO_GESTURE_GAP = 0.5   # s sin mover controles = gesto nuevo
+
+    def _nano_gesture_undo(self, cc):
+        """Un paso de undo por gesto: al empezar a mover un control (tras una
+        pausa, o al cambiar de control), no en cada CC del barrido."""
+        now = time.perf_counter()
+        new_gesture = (cc != self._nano_gesture_cc or
+                       now - self._nano_gesture_ts > self.NANO_GESTURE_GAP)
+        self._nano_gesture_cc = cc
+        self._nano_gesture_ts = now
+        if new_gesture:
+            self.push_undo()
+
     def _on_nano(self, event, _):
         msg = event[0]
         if not msg or len(msg) < 3:
@@ -733,6 +749,10 @@ class Sequencer:
             if cc == NK_STOP: self.stop(); _poke(); return
             if cc == NK_REW:  self.rewind(); _poke(); return
             if cc == NK_FF:   self.fast_forward(); _poke(); return
+        kb, fb = config.NK_KNOB_BASE, config.NK_FADER_BASE
+        if (cc == getattr(config, 'NK_BPM_CC', 19) or kb <= cc < kb + 8
+                or fb <= cc < fb + 8):
+            self._nano_gesture_undo(cc)
         # BPM knob (CC 19)
         if cc == getattr(config, 'NK_BPM_CC', 19):
             with self._lock:
@@ -820,14 +840,28 @@ class Sequencer:
                 if not samples:
                     return
                 idx = max(0, min(len(samples)-1, int(val * (len(samples)-1) / 127)))
-                if idx == t.get('current_program', 0):
-                    return
-                t['current_program'] = idx
+                # Con una nota bajo el cursor se edita ésa; si no, se arma el
+                # sample que usarán las notas nuevas.
+                ev = self._selected_event()
+                target = ev if (ev and ev.get('type') == 'note') else None
+                if target is not None:
+                    if target.get('program') == idx:
+                        return
+                    target['program'] = idx
+                    self.dirty = True
+                else:
+                    if idx == t.get('current_program'):
+                        return
+                    t['current_program'] = idx
                 self._flash_label = f"SMP {idx+1}/{len(samples)}  {samples[idx]}"
                 self._flash_ts = time.time()
                 sdir = t.get('sample_dir', '')
                 path = os.path.join(sdir, samples[idx])
-                self._sampler.play(path, note=60, vel=100)
+                self._sampler.play(path,
+                                    note=target['note'] if target else 60,
+                                    vel=target['vel'] if target else 100,
+                                    vol=127 if target is None
+                                        else (self._track_vol(t, target) or 127))
             else:
                 v = max(0, min(127, int(val)))
                 t['current_program'] = v
@@ -2377,7 +2411,26 @@ class Sequencer:
                 self._send_bank(out, ch, bank)
                 out.send_message([0xC0 | ch, max(0, min(127, int(program)))])
             except Exception:
-                pass
+                return
+            # Disparar una nota para oír el patch, si no el cambio es mudo
+            ev = self._selected_event()
+            if ev and ev.get('type') == 'note':
+                note, vel = ev['note'], ev['vel']
+            else:
+                note, vel = 60, 100
+            if self._audition_note is not None:
+                self._note_off(out, ch, self._audition_note)
+            self._audition_note = note
+            try:
+                out.send_message([0x90 | ch, note, vel])
+            except Exception:
+                return
+            threading.Timer(0.4, self._audition_off, args=(out, ch, note)).start()
+
+    def _audition_off(self, out, ch, note):
+        if self._audition_note == note:
+            self._audition_note = None
+        self._note_off(out, ch, note)
 
     def set_routing_both(self, program, bank, prog_only=False):
         """Setea program (y opcionalmente bank) inline en el NOTE del cursor."""
