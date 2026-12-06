@@ -3125,6 +3125,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
   transition:color .12s;font-weight:400}
 #hdr-locator.playing{color:#5BD075}
 #hdr-right{display:flex;align-items:center;gap:22px}
+.vbadge{display:inline-block;margin-left:18px;padding:0 10px;font-size:0.6em;line-height:1.5;text-decoration:none;vertical-align:middle;border:2px solid #3A4A53;color:#5E6E77;border-radius:4px;letter-spacing:2px}
+.vbadge.on{border-color:#F2C94C;color:#F2C94C}
 #hdr-res{font-size:22px;line-height:72px;color:#8C9AA3;letter-spacing:2px}
 #hdr-loop{font-size:24px;line-height:72px;color:#3A4A53;letter-spacing:1px;
   transition:color .2s}
@@ -3152,10 +3154,10 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
 .rb-cell.disabled .rb-n{color:#3A4A53}
 
 /* ── Track header (compacto) ── */
-#trk-hdr{position:absolute;left:32px;top:280px;font-size:22px;line-height:28px;
+#trk-hdr{position:absolute;left:32px;top:278px;font-size:22px;line-height:28px;
   color:#FFFFFF;letter-spacing:3px;
   text-decoration:underline;text-underline-offset:5px;text-decoration-thickness:1px}
-#trk-tabs{position:absolute;right:32px;top:282px;font-size:16px;color:#5A6A73;
+#trk-tabs{position:absolute;right:32px;top:280px;font-size:16px;color:#5A6A73;
   letter-spacing:3px;line-height:24px}
 #trk-tabs span{padding:0 7px;color:#3A4A53;transition:color .15s}
 #trk-tabs span.has{color:#A8B0B8}
@@ -3164,13 +3166,13 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
 #trk-tabs span.solo{color:#3AC0E0;text-shadow:0 0 6px rgba(58,192,224,0.6)}
 
 /* ── Event list ── */
-#evlist-hdr{position:absolute;left:32px;top:300px;right:32px;height:18px;
+#evlist-hdr{position:absolute;left:32px;top:314px;right:32px;height:18px;
   display:grid;
   grid-template-columns:130px 60px 70px 70px 60px 70px 70px 70px 50px 70px 60px 60px;
   gap:12px;padding:0 8px;font-size:10px;color:#5A6A73;letter-spacing:2px;
   align-items:end}
 #evlist-hdr .routing{color:#3AC0E0}
-#evlist{position:absolute;left:32px;top:320px;right:32px;bottom:56px;
+#evlist{position:absolute;left:32px;top:332px;right:32px;bottom:56px;
   overflow:hidden;font-size:17px;line-height:26px;color:#E0E4E8;
   letter-spacing:1px}
 .ev-row{display:grid;
@@ -3791,8 +3793,7 @@ function applyState(s){
     _animTick0 = s.locator_tick;
   }
   document.getElementById('hdr-bpm').textContent=String(Math.round(s.bpm));
-  document.getElementById('hdr-res').textContent='1/'+String(s.resolution)
-    + (s.ev_filter && s.ev_filter!=='all' ? ' · '+(s.ev_filter==='cc'?'CC':'NOTE') : '');
+  document.getElementById('hdr-res').textContent='1/'+String(s.resolution);
   const loc=document.getElementById('hdr-locator');
   loc.textContent=s.locator;
   loc.classList.toggle('playing', !!s.running);
@@ -3813,7 +3814,13 @@ function applyState(s){
     const samp = s.track_samples[cur] || '—';
     trkLabel += ' · ' + samp.replace(/\.(wav|aif|aiff|flac)$/i,'');
   }
-  document.getElementById('trk-hdr').textContent = trkLabel;
+  const th = document.getElementById('trk-hdr');
+  th.textContent = trkLabel;
+  const vf = s.ev_filter || 'all';
+  const vb = document.createElement('span');
+  vb.className = 'vbadge' + (vf !== 'all' ? ' on' : '');
+  vb.textContent = {all:'ALL', note:'NOTE', cc:'CC'}[vf];
+  th.appendChild(vb);
   renderTabs(s.cur_track, s.tracks_info);
   // Mini-flash (sample/PC/Bank)
   const f = document.getElementById('flash');
