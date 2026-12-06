@@ -297,6 +297,7 @@ class Sequencer:
         self.loop_on = False
         self.dirty = False
         self._last_saved_ts = 0.0
+        self.song_path = None   # archivo del tema; None = sin título
         self.clipboard = None
         self._lock = threading.Lock()
         self._kb_in = None
@@ -340,18 +341,69 @@ class Sequencer:
 
     # ── MIDI ────────────────────────────────────────────────────────────────
     # ── Persistencia ────────────────────────────────────────────────────────
-    def save(self):
+    def save_to(self, path):
+        """Guarda el tema en path y lo convierte en el archivo actual."""
         with self._lock:
             try:
-                with open(SONGS_FILE, 'w') as f:
+                with open(path, 'w') as f:
                     json.dump(self.song, f, indent=2)
-                self.dirty = False
-                self._last_saved_ts = time.time()
-                print(f"[SAVE] {SONGS_FILE}")
             except Exception as e:
                 print(f"[SAVE ERROR] {e}")
+                return False
+            self.song_path = path
+            self.dirty = False
+            self._last_saved_ts = time.time()
+        self._remember_last_song(path)
+        print(f"[SAVE] {path}")
+        return True
+
+    def save(self):
+        """Cmd+S: al archivo actual, o pregunta dónde si es un tema nuevo."""
+        if self.song_path:
+            return self.save_to(self.song_path)
+        return self.save_as()
+
+    def save_as(self):
+        path = _ask_save_path(os.path.basename(self.song_path or '') or 'song.json')
+        return self.save_to(path) if path else False
+
+    def open_file(self, path=None):
+        path = path or _ask_open_path()
+        if not path:
+            return False
+        try:
+            with open(path) as f:
+                data = json.load(f)
+        except Exception as e:
+            print(f"[LOAD ERROR] {path}: {e}")
+            return False
+        self.load_from_dict(data)
+        self.song_path = path
+        self._remember_last_song(path)
+        print(f"[LOAD] {path}")
+        return True
+
+    def _remember_last_song(self, path):
+        try:
+            data = {}
+            if os.path.exists(SETTINGS_FILE):
+                with open(SETTINGS_FILE) as f:
+                    data = json.load(f)
+            data['LAST_SONG'] = path
+            with open(SETTINGS_FILE, 'w') as f:
+                json.dump(data, f, indent=2)
+        except Exception as e:
+            print(f"[SETTINGS] error: {e}")
 
     def load(self):
+        """Al arrancar: el último tema abierto/guardado; si no, el de sesión."""
+        try:
+            with open(SETTINGS_FILE) as f:
+                last = json.load(f).get('LAST_SONG')
+        except Exception:
+            last = None
+        if last and os.path.exists(last) and self.open_file(last):
+            return
         if not os.path.exists(SONGS_FILE):
             return
         try:
@@ -417,6 +469,7 @@ class Sequencer:
             self.song['bpm'] = float(config.BPM)
             self.clipboard = None
             self.dirty = False
+            self.song_path = None
 
     def toggle_loop(self):
         with self._lock:
@@ -757,6 +810,7 @@ class Sequencer:
         if cc == getattr(config, 'NK_BPM_CC', 19):
             with self._lock:
                 self._apply_bpm(round(30 + (val / 127.0) * 210, 1))
+                self.dirty = True
             _poke()
             return
         # Knobs (CC 11-18) → fields 0-7
@@ -2117,6 +2171,7 @@ class Sequencer:
                 ev[key] = bool(int(round(nv)))
             else:
                 ev[key] = round(nv, 2)
+            self.dirty = True
             preview = ev
             preview_key = key
         if preview and (t in ('cc','prog','bank') or
@@ -2519,6 +2574,8 @@ class Sequencer:
                 'recording': self.recording,
                 'loop_on': self.loop_on,
                 'dirty': self.dirty,
+                'song_name': (os.path.splitext(os.path.basename(self.song_path))[0]
+                              if self.song_path else 'UNTITLED'),
                 'last_saved_ts': self._last_saved_ts,
                 'tpq': TPQ,
                 'time_sig': list(self.song['time_sig']),
@@ -2618,6 +2675,53 @@ def _events():
 @app.route('/api/state')
 def _api_state():
     return Response(json.dumps(_seq.state()), mimetype='application/json')
+
+
+def _osascript_path(script):
+    """Ejecuta un diálogo AppleScript y devuelve la ruta POSIX, o '' si se cancela."""
+    import subprocess
+    try:
+        r = subprocess.run(['osascript', '-e', script],
+                           capture_output=True, text=True, timeout=300)
+        return r.stdout.strip() if r.returncode == 0 else ''
+    except Exception as e:
+        print(f"[DIALOG] {e}")
+        return ''
+
+
+def _ask_save_path(default_name):
+    name = default_name.replace('"', '')
+    path = _osascript_path(f'''
+    tell application "System Events" to activate
+    POSIX path of (choose file name with prompt "Guardar tema" default name "{name}")
+    ''')
+    if path and not path.lower().endswith('.json'):
+        path += '.json'
+    return path
+
+
+def _ask_open_path():
+    return _osascript_path('''
+    tell application "System Events" to activate
+    POSIX path of (choose file with prompt "Abrir tema" of type {"public.json"})
+    ''')
+
+
+@app.route('/api/file', methods=['POST'])
+def _api_file():
+    """save / save_as / open con diálogo nativo. Bloquea hasta que el usuario responde."""
+    action = (request.get_json(force=True, silent=True) or {}).get('action')
+    if action == 'save':
+        ok = _seq.save()
+    elif action == 'save_as':
+        ok = _seq.save_as()
+    elif action == 'open':
+        ok = _seq.open_file()
+    else:
+        ok = False
+    _poke()
+    return Response(json.dumps({'ok': bool(ok), 'path': _seq.song_path or ''}),
+                    mimetype='application/json')
 
 
 @app.route('/api/pick_dir', methods=['POST'])
@@ -3274,7 +3378,7 @@ body.view-macro #trk-tabs{display:none}
     <div class="ftr-cell"><span class="lbl">SAMPLE &#177;</span><span class="key">N/&#8679;N</span></div>
     <div class="ftr-cell"><span class="lbl">TRANSFORM</span><span class="key">X</span></div>
     <div class="ftr-cell"><span class="lbl">MUTE/SOLO</span><span class="key">M/S</span></div>
-    <div id="ftr-status-cell"><span class="lbl">STATUS</span><span id="ftr-status">SAVED</span></div>
+    <div id="ftr-status-cell"><span class="lbl" id="ftr-song">UNTITLED</span><span id="ftr-status">SAVED</span></div>
   </div>
   <span id="ftr-name" style="display:none">UNTITLED</span>
 
@@ -3562,6 +3666,7 @@ function applyState(s){
   if(s.running && s.recording) status='REC ●';
   const fs=document.getElementById('ftr-status');
   fs.textContent=status;
+  document.getElementById('ftr-song').textContent = (s.song_name||'UNTITLED').toUpperCase();
   fs.dataset.s=status;
   let trkLabel = s.track_name + ' · OUT' + (s.track_port+1);
   if(s.track_type === 'sampler' && s.track_samples && s.track_samples.length > 0){
@@ -3600,26 +3705,9 @@ function cmd(payload){
     body: JSON.stringify(payload)});
 }
 
-function openFile(){
-  const input=document.createElement('input');
-  input.type='file'; input.accept='.json,application/json';
-  input.onchange=async ()=>{
-    const f=input.files[0]; if(!f) return;
-    try{
-      const txt=await f.text();
-      const data=JSON.parse(txt);
-      await fetch('/api/song', {method:'POST',
-        headers:{'Content-Type':'application/json'}, body: JSON.stringify(data)});
-    }catch(err){ console.error('Load error:', err); }
-  };
-  input.click();
-}
-
-function saveAs(){
-  const a=document.createElement('a');
-  a.href='/api/song';
-  a.download='song.json';
-  document.body.appendChild(a); a.click(); a.remove();
+function fileAction(action){
+  fetch('/api/file', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({action})});
 }
 
 // ── Modal genérico (JJOS-style) ──
@@ -4006,13 +4094,13 @@ document.addEventListener('keydown', e=>{
     else if(e.key==='v' || e.key==='V'){ cmd({cmd:'paste', all:all}); e.preventDefault(); }
     else if(e.key==='d' || e.key==='D'){ cmd({cmd:'duplicate', all:all}); e.preventDefault(); }
     else if(e.key==='s' || e.key==='S'){
-      if(e.shiftKey) saveAs(); else cmd({cmd:'save'});
+      fileAction(e.shiftKey ? 'save_as' : 'save');
       e.preventDefault();
     }
     else if(e.key==='Backspace' || e.key==='Delete'){
       cmd({cmd:'clear_field'}); e.preventDefault();
     }
-    else if(e.key==='o' || e.key==='O'){ openFile(); e.preventDefault(); }
+    else if(e.key==='o' || e.key==='O'){ fileAction('open'); e.preventDefault(); }
     else if(e.key==='l' || e.key==='L'){ cmd({cmd:'toggle_loop'}); e.preventDefault(); }
     else if(e.altKey && (e.key==='n' || e.key==='N' || e.code==='KeyN')){
       if(confirm('¿Nuevo song? Se perderán cambios no guardados.')) cmd({cmd:'new'});

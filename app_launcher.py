@@ -1,5 +1,4 @@
 """linearrr — ventana nativa macOS (pywebview) sobre el motor de linear.py."""
-import json
 import os
 import socket
 import subprocess
@@ -7,7 +6,6 @@ import sys
 import threading
 import time
 import traceback
-import urllib.request
 
 os.chdir(os.path.dirname(os.path.abspath(__file__)))
 
@@ -25,13 +23,13 @@ def _port_open(timeout=0.5):
         return False
 
 
-def _alert(title, message, buttons=('OK',), cancel=None):
+def _alert(title, message, buttons=('OK',), cancel=None, default=None):
     btns = '{' + ', '.join(f'"{b}"' for b in buttons) + '}'
     script = (f'display alert "{title}" message "{message}" '
-              f'buttons {btns} default button "{buttons[0]}" as warning')
+              f'buttons {btns} default button "{default or buttons[-1]}" as warning')
     if cancel:
         script += f' cancel button "{cancel}"'
-    return subprocess.run(['osascript', '-e', script], capture_output=True)
+    return subprocess.run(['osascript', '-e', script], capture_output=True, text=True)
 
 
 # Una sola instancia: el puerto 5002 y los puertos MIDI no se pueden compartir
@@ -66,17 +64,26 @@ import webview
 
 
 def _on_closing():
-    try:
-        with urllib.request.urlopen(f'http://127.0.0.1:{PORT}/api/state', timeout=1) as r:
-            state = json.loads(r.read())
-        if state.get('running'):
-            res = _alert('¿Cerrar mientras reproduce?',
-                         'El secuenciador está reproduciendo. ¿Seguro que quieres cerrar?',
-                         buttons=('Cancelar', 'Cerrar'), cancel='Cancelar')
-            if res.returncode != 0:
-                return False
-    except Exception:
-        pass
+    """Devuelve False para impedir el cierre."""
+    seq = getattr(sys.modules.get('linear'), '_seq', None)
+    if seq is None:
+        return True
+    if seq.running:
+        res = _alert('¿Cerrar mientras reproduce?',
+                     'El secuenciador está reproduciendo. ¿Seguro que quieres cerrar?',
+                     buttons=('Cerrar', 'Cancelar'), cancel='Cancelar')
+        if res.returncode != 0:
+            return False
+    if seq.dirty:
+        name = os.path.basename(seq.song_path) if seq.song_path else 'el tema sin título'
+        res = _alert(f'¿Guardar los cambios de {name}?',
+                     'Si no los guardas, se perderán.',
+                     buttons=('No guardar', 'Cancelar', 'Guardar'), cancel='Cancelar')
+        if res.returncode != 0:
+            return False
+        if res.stdout.strip().endswith(':Guardar'):
+            # Sin título abre el diálogo; si lo cancela, no se cierra
+            return bool(seq.save())
     return True
 
 

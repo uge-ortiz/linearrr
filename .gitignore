@@ -8,3 +8,4 @@ dist/
 .venv/
 build_env/
 font/
+dist_next/
