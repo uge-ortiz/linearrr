@@ -2568,7 +2568,17 @@ def _index():
                     headers={'Cache-Control': 'no-store'})
 
 
-_DISKET_PATH = '/Users/user/Downloads/Disket Rostype/Disket-Mono-Regular.ttf'
+def _find_font():
+    # Dentro del .app py2app expone RESOURCEPATH; en desarrollo, junto al script
+    bases = [os.environ.get('RESOURCEPATH', ''), os.path.dirname(os.path.abspath(__file__))]
+    for b in bases:
+        p = os.path.join(b, 'font', 'disket-mono.ttf')
+        if b and os.path.exists(p):
+            return p
+    return os.path.expanduser('~/Downloads/Disket Rostype/Disket-Mono-Regular.ttf')
+
+
+_DISKET_PATH = _find_font()
 
 
 @app.route('/font/disket-mono.ttf')

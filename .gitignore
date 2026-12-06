@@ -6,3 +6,5 @@ dist/
 .DS_Store
 *.egg-info/
 .venv/
+build_env/
+font/
