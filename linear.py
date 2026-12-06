@@ -4009,8 +4009,9 @@ function modalHandle(e){
     }
     if(e.key==='Backspace'){
       const s = String(f.value);
-      let v = s.length>1 ? parseInt(s.slice(0,-1),10)||0 : 0;
-      _modalFresh = false;
+      const empty = s.length<=1;
+      let v = empty ? 0 : parseInt(s.slice(0,-1),10)||0;
+      _modalFresh = empty;
       f.value = Math.max(mn, Math.min(mx, v));
       renderModal(); modalAudition(); e.preventDefault(); return true;
     }
