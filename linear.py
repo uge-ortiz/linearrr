@@ -294,6 +294,8 @@ class Sequencer:
         }
         self.running = False
         self.recording = False
+        self._retro_buf = []   # [{'note','vel','tick','t','len'}] tocado en play sin REC
+        self._retro_stop_t = None
         self.loop_on = False
         self.dirty = False
         self._last_saved_ts = 0.0
@@ -659,6 +661,8 @@ class Sequencer:
             _poke()
             return
         if not self.recording:
+            if self.running and (is_on or is_off):
+                self._retro_note(msg[1], msg[2], is_on)
             return
         # ── CC events (modwheel, pedal, etc.) con thinning 50ms por CC# ──
         if is_cc:
@@ -1171,6 +1175,65 @@ class Sequencer:
             idx = valid.index(cur)
             self.song['cur_field'] = valid[(idx + d) % len(valid)]
 
+    RETRO_MAX = 4000
+
+    def _now_tick(self):
+        tps = self._ticks_per_sec()
+        return self._play_start_tick + int((time.perf_counter() - self._play_start_time) * tps)
+
+    def _retro_note(self, note, vel, is_on):
+        tick = self._now_tick()
+        if is_on:
+            self._retro_buf.append({'note': note, 'vel': vel, 'tick': tick,
+                                    't': time.perf_counter(), 'len': None})
+            del self._retro_buf[:-self.RETRO_MAX]
+            return
+        for e in reversed(self._retro_buf):
+            if e['note'] == note and e['len'] is None:
+                e['len'] = tick - e['tick']
+                break
+
+    def _retro_window(self):
+        """Con loop: solo la última vuelta. Sin loop: todo desde el play."""
+        sel = self.song['sel']
+        if not (self.loop_on and sel):
+            return list(self._retro_buf), None
+        lo, hi = sel['tick_start'], sel['tick_end']
+        span = hi - lo
+        end_t = time.perf_counter() if self.running else (self._retro_stop_t or time.perf_counter())
+        start_t = end_t - span / self._ticks_per_sec()
+        return [e for e in self._retro_buf if e['t'] >= start_t], (lo, span)
+
+    def retro_capture(self):
+        with self._lock:
+            evs, wrap = self._retro_window()
+            if not evs:
+                self._flash_label = "RETRO: NADA QUE CAPTURAR"
+                self._flash_ts = time.time()
+                return
+            res = self.song['resolution']
+            ct = self.song['cur_track']
+            tps = ticks_per_step(res)
+            for e in evs:
+                tick = e['tick']
+                if wrap:
+                    lo, span = wrap
+                    tick = lo + (tick - lo) % span
+                ev = _new_note(max(0, tick), res, e['note'], e['vel'])
+                ln = e['len']
+                if ln is not None:
+                    if wrap and ln <= 0:
+                        ln += wrap[1]
+                    ev['len_ticks'] = max(1, ln)
+                else:
+                    ev['len_ticks'] = tps
+                self._apply_track_routing_to_note(ev, ct)
+                self._insert_event(ev, advance=False)
+            self._retro_buf.clear()
+            self.dirty = True
+            self._flash_label = f"T{ct+1} ● RETRO {len(evs)} NOTAS"
+            self._flash_ts = time.time()
+
     def toggle_record(self):
         with self._lock:
             self.recording = not self.recording
@@ -1201,6 +1264,7 @@ class Sequencer:
                                      for _ in self.song['tracks']]
             self._held_notes.clear()
             self._rec_live.clear()
+            self._retro_buf.clear()
         threading.Thread(target=self._play_loop, daemon=True).start()
 
     def toggle_play(self):
@@ -1212,6 +1276,7 @@ class Sequencer:
     def stop(self):
         with self._lock:
             self.running = False
+            self._retro_stop_t = time.perf_counter()
         # All notes off en todos los canales y outs
         for out in self._outs:
             if not out: continue
@@ -2778,7 +2843,7 @@ _MUTATING_CMDS = {'insert_note','insert_cc','insert_prog','insert_bank',
                    'copy_range','loop_range','erase_range','transform',
                    'set_routing','set_routing_both','set_track_type','set_track_port',
                    'toggle_mute','toggle_solo','goto_bar','set_bpm',
-                   'new','toggle_triplet','toggle_dotted','set_res',
+                   'new','retro_capture','toggle_triplet','toggle_dotted','set_res',
                    'res'}
 # Los que no destruyen el song (selección, navegación, etc.) no pushean undo
 _UNDO_CMDS = _MUTATING_CMDS - {'copy','edit'}
@@ -2901,6 +2966,8 @@ def _api_cmd():
         _seq.edit_field(delta=int(data.get('delta', 0)))
     elif cmd == 'clear_field':
         _seq.clear_field()
+    elif cmd == 'retro_capture':
+        _seq.retro_capture()
     elif cmd == 'toggle_record':
         _seq.toggle_record()
     elif cmd == 'play':
@@ -4211,7 +4278,8 @@ document.addEventListener('keydown', e=>{
   }
   else if(e.key===' '){ cmd({cmd:'play'}); e.preventDefault(); }
   else if(e.key==='0'){ cmd({cmd:'rewind'}); e.preventDefault(); }
-  else if(e.key==='r' || e.key==='R'){ cmd({cmd:'toggle_record'}); e.preventDefault(); }
+  else if(e.key==='R'){ cmd({cmd:'retro_capture'}); e.preventDefault(); }
+  else if(e.key==='r'){ cmd({cmd:'toggle_record'}); e.preventDefault(); }
   // F1-F8 → set resolución directa (1, 2, 4, 8, 16, 32, 64, 128)
   else if(e.key && e.key.startsWith('F') && e.key.length<=3){
     const n=parseInt(e.key.slice(1),10);

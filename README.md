@@ -2,7 +2,7 @@
 
 Linear MIDI sequencer with locators and p-locks. Sister app to [rrresponseq](https://github.com/) — full-song linear composition in the style of the Yamaha QX3 / MMT-8 / MPC step recording.
 
-- Step input and real-time recording
+- Step input, real-time recording and retrospective capture (Shift+R grabs what you played without REC)
 - Locators navigable by resolution (1/1 to 1/128, dotted and triplets)
 - Per-event p-locks (hold a note + turn a knob to edit)
 - MIDI and Sampler tracks (internal audio engine with pitch shift, reverse, attack/release, gate)
