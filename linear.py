@@ -303,6 +303,7 @@ class Sequencer:
         self.clipboard = None
         self._lock = threading.Lock()
         self._kb_in = None
+        self._extra_ins = []   # resto de entradas MIDI → grabación/thru
         self._nk_in = None
         self._outs = []         # MidiOut por índice de port
         self._play_start_tick = 0
@@ -501,6 +502,24 @@ class Sequencer:
         self._kb_in = self._open_input(config.MIDI_KB_PORT, self._on_keyboard, 'KB')
         # nanoKONTROL
         self._nk_in = self._open_input(config.NK_IN_PORT, self._on_nano, 'NANO')
+        self._open_extra_inputs()
+
+    # Entradas que nunca se escuchan como música: controladores de la app y buses virtuales
+    EXTRA_IN_SKIP = ('IAC', 'DAW')
+
+    def _open_extra_inputs(self):
+        for inp in self._extra_ins:
+            try: inp.cancel_callback(); inp.close_port()
+            except Exception: pass
+        self._extra_ins = []
+        skip = [config.MIDI_KB_PORT, config.NK_IN_PORT,
+                getattr(config, 'LAUNCHPAD_PORT', '')] + list(self.EXTRA_IN_SKIP)
+        for name in rtmidi.MidiIn().get_ports():
+            if any(k and k in name for k in skip):
+                continue
+            inp = self._open_input(name, self._on_keyboard, 'IN+')
+            if inp:
+                self._extra_ins.append(inp)
 
     def _open_output(self, name, tag):
         out = rtmidi.MidiOut()
@@ -607,11 +626,13 @@ class Sequencer:
                 try: self._kb_in.cancel_callback(); self._kb_in.close_port()
                 except: pass
             self._kb_in = self._open_input(config.MIDI_KB_PORT, self._on_keyboard, 'KB')
+            self._open_extra_inputs()
         elif slot == 'nano':
             if self._nk_in:
                 try: self._nk_in.cancel_callback(); self._nk_in.close_port()
                 except: pass
             self._nk_in = self._open_input(config.NK_IN_PORT, self._on_nano, 'NANO')
+            self._open_extra_inputs()
 
     def _persist_settings(self):
         try:
