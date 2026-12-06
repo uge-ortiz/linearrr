@@ -883,6 +883,11 @@ class Sequencer:
         path = os.path.join(sdir, samples[new_idx])
         self._sampler.play(path, note=60, vel=100)
 
+    def _held_target_events(self):
+        if self.running:
+            return [h['ev'] for h in self._held_notes.values() if h.get('ev')]
+        return list(self._chord_events) if self._chord_held else []
+
     def set_track_current_program(self, val):
         """Setea current_program de la pista (0-127). Sampler → preview;
         MIDI → envía PC inmediato para audicionar."""
@@ -894,19 +899,17 @@ class Sequencer:
                 if not samples:
                     return
                 idx = max(0, min(len(samples)-1, int(val * (len(samples)-1) / 127)))
-                # Con una nota bajo el cursor se edita ésa; si no, se arma el
-                # sample que usarán las notas nuevas.
-                ev = self._selected_event()
-                target = ev if (ev and ev.get('type') == 'note') else None
-                if target is not None:
-                    if target.get('program') == idx:
-                        return
-                    target['program'] = idx
+                # Arma el sample del teclado/notas nuevas. Con teclas mantenidas
+                # cambia también el de esas notas.
+                held = self._held_target_events()
+                target = held[0] if held else None
+                if idx == t.get('current_program') and not any(
+                        e.get('program') != idx for e in held):
+                    return
+                t['current_program'] = idx
+                for e in held:
+                    e['program'] = idx
                     self.dirty = True
-                else:
-                    if idx == t.get('current_program'):
-                        return
-                    t['current_program'] = idx
                 self._flash_label = f"SMP {idx+1}/{len(samples)}  {samples[idx]}"
                 self._flash_ts = time.time()
                 sdir = t.get('sample_dir', '')
