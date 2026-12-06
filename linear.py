@@ -1615,12 +1615,18 @@ class Sequencer:
                     if ev.get('type') == 'note':
                         ev['program'] = random.randrange(n)
         elif op == 'shuffle':
-            # Permuta las alturas entre sí; el ritmo queda intacto
-            notes = [e for _, e in evs_in_range if e.get('type') == 'note']
-            pitches = [e['note'] for e in notes]
-            random.shuffle(pitches)
-            for ev, p in zip(notes, pitches):
-                ev['note'] = p
+            # Permuta pasos enteros (acordes intactos); las posiciones no cambian
+            groups = {}
+            for _, e in evs_in_range:
+                if e.get('type') == 'note':
+                    groups.setdefault(e['tick'], []).append(e)
+            ticks = list(groups)
+            dest = ticks[:]
+            random.shuffle(dest)
+            for src, dst in zip(ticks, dest):
+                for e in groups[src]:
+                    e['tick'] = dst
+            tr['events'].sort(key=lambda e: e['tick'])
         elif op == 'chop':
             # Cada nota: hit corto + espacio antes de la siguiente.
             g = max(0.05, min(0.99, float(params.get('chop_gate', 0.30))))
