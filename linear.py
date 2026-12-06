@@ -2726,17 +2726,20 @@ def _api_file():
 
 @app.route('/api/pick_dir', methods=['POST'])
 def _api_pick_dir():
-    """Abre un dialog nativo macOS (AppleScript) para elegir carpeta."""
+    """Elige un sample (con preview) y devuelve su carpeta."""
     import subprocess
-    script = '''
-    tell application "System Events" to activate
-    set chosenFolder to choose folder with prompt "Select sample folder"
-    POSIX path of chosenFolder
-    '''
+    cur = _seq.song['tracks'][_seq.song['cur_track']].get('sample_dir', '') if _seq else ''
+    loc = f' default location (POSIX file "{cur}")' if cur and os.path.isdir(cur) else ''
+    script = (
+        'tell application "System Events" to activate\n'
+        'set f to choose file with prompt "Elige un sample (espacio = escuchar)" '
+        f'of type {{"public.audio"}}{loc}\n'
+        'POSIX path of f')
     try:
         result = subprocess.run(['osascript', '-e', script],
-                                capture_output=True, text=True, timeout=120)
-        path = result.stdout.strip()
+                                capture_output=True, text=True, timeout=300)
+        f = result.stdout.strip()
+        path = (os.path.dirname(f) + '/') if f else ''
         return Response(json.dumps({'path': path}), mimetype='application/json')
     except Exception as e:
         return Response(json.dumps({'path': '', 'error': str(e)}),
