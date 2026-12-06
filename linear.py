@@ -1257,8 +1257,9 @@ class Sequencer:
                 anchor = sel['anchor']
             else:
                 anchor = cur
-            lo = min(anchor, new_cur)
-            hi = max(anchor, new_cur) + step
+            snap = lambda t: (t // step) * step
+            lo = snap(min(anchor, new_cur))
+            hi = snap(max(anchor, new_cur)) + step
             self.song['sel'] = {'tick_start': lo, 'tick_end': hi, 'anchor': anchor}
             self.song['locator_tick'] = new_cur
             self._sync_event_from_locator()
