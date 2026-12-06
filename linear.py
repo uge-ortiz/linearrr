@@ -1402,7 +1402,7 @@ class Sequencer:
             self.dirty = True
 
     def loop_range(self, from_bar=1, to_bar=2, times=2, mode='merge',
-                    tick_start=None, tick_end=None):
+                    tick_start=None, tick_end=None, track_idx=None):
         """TIMES = total de instancias resultantes (incluye original)."""
         with self._lock:
             lo, hi = self._range_bounds(from_bar, to_bar, tick_start, tick_end)
@@ -1412,7 +1412,10 @@ class Sequencer:
             extra = max(0, int(times) - 1)
             if extra == 0:
                 return
-            for tr in self.song['tracks']:
+            tracks = self.song['tracks']
+            if track_idx and int(track_idx) > 0:
+                tracks = [tracks[max(0, min(7, int(track_idx) - 1))]]
+            for tr in tracks:
                 to_copy = [dict(e) for e in tr['events'] if lo <= e['tick'] < hi]
                 if mode == 'replace':
                     dst_end = hi + extra * span
@@ -2995,7 +2998,8 @@ def _api_cmd():
                         times=data.get('times',2),
                         mode=data.get('mode','merge'),
                         tick_start=data.get('tick_start'),
-                        tick_end=data.get('tick_end'))
+                        tick_end=data.get('tick_end'),
+                        track_idx=data.get('track'))
     elif cmd == 'transform':
         op = data.get('op', '')
         ti = data.get('track')
@@ -3821,6 +3825,7 @@ function openModal(name){
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
+      {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8},
       {key:'times',    label:'TIMES',    value: 2,   min:1},
       {key:'mode',     label:'MODE',     value: 0, bool:true, labels:['MERGE','REPLACE']},
     ]};
@@ -3862,7 +3867,7 @@ function openModal(name){
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
-      {key:'track',    label:'TRK (0=ALL)', value: 0, min:0, max:8,
+      {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8,
        hideFor:['move']},
       {key:'factor',   label:'FACTOR %', value: 100, min:1, max:400,
        showFor:['stretch','gate_scale']},
