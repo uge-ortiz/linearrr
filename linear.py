@@ -2677,6 +2677,18 @@ def _api_state():
     return Response(json.dumps(_seq.state()), mimetype='application/json')
 
 
+NATIVE_DIALOG = None  # lo inyecta app_launcher: (kind, directory, save_filename, file_types) -> ruta | ''
+
+
+def _dialog(kind, osa_script, directory='', save_filename='', file_types=()):
+    if NATIVE_DIALOG:
+        try:
+            return NATIVE_DIALOG(kind, directory, save_filename, file_types) or ''
+        except Exception as e:
+            print(f"[DIALOG] native: {e}")
+    return _osascript_path(osa_script)
+
+
 def _osascript_path(script):
     """Ejecuta un diálogo AppleScript y devuelve la ruta POSIX, o '' si se cancela."""
     import subprocess
@@ -2691,20 +2703,20 @@ def _osascript_path(script):
 
 def _ask_save_path(default_name):
     name = default_name.replace('"', '')
-    path = _osascript_path(f'''
+    path = _dialog('save', f'''
     tell application "System Events" to activate
     POSIX path of (choose file name with prompt "Guardar tema" default name "{name}")
-    ''')
+    ''', save_filename=name)
     if path and not path.lower().endswith('.json'):
         path += '.json'
     return path
 
 
 def _ask_open_path():
-    return _osascript_path('''
+    return _dialog('open', '''
     tell application "System Events" to activate
     POSIX path of (choose file with prompt "Abrir tema" of type {"public.json"})
-    ''')
+    ''', file_types=('Song (*.json)',))
 
 
 @app.route('/api/file', methods=['POST'])
@@ -2724,26 +2736,21 @@ def _api_file():
                     mimetype='application/json')
 
 
+AUDIO_TYPES = ('Audio (*.wav;*.aif;*.aiff;*.flac;*.mp3)',)
+
+
 @app.route('/api/pick_dir', methods=['POST'])
 def _api_pick_dir():
     """Elige un sample (con preview) y devuelve su carpeta."""
-    import subprocess
     cur = _seq.song['tracks'][_seq.song['cur_track']].get('sample_dir', '') if _seq else ''
-    loc = f' default location (POSIX file "{cur}")' if cur and os.path.isdir(cur) else ''
-    script = (
+    cur = cur if cur and os.path.isdir(cur) else ''
+    loc = f' default location (POSIX file "{cur}")' if cur else ''
+    f = _dialog('open', (
         'tell application "System Events" to activate\n'
-        'set f to choose file with prompt "Elige un sample (espacio = escuchar)" '
-        f'of type {{"public.audio"}}{loc}\n'
-        'POSIX path of f')
-    try:
-        result = subprocess.run(['osascript', '-e', script],
-                                capture_output=True, text=True, timeout=300)
-        f = result.stdout.strip()
-        path = (os.path.dirname(f) + '/') if f else ''
-        return Response(json.dumps({'path': path}), mimetype='application/json')
-    except Exception as e:
-        return Response(json.dumps({'path': '', 'error': str(e)}),
-                        mimetype='application/json')
+        'POSIX path of (choose file with prompt "Elige un sample" '
+        f'of type {{"public.audio"}}{loc})'), directory=cur, file_types=AUDIO_TYPES)
+    path = (os.path.dirname(f) + '/') if f else ''
+    return Response(json.dumps({'path': path}), mimetype='application/json')
 
 
 @app.route('/api/song', methods=['GET', 'POST'])

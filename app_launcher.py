@@ -90,4 +90,17 @@ def _on_closing():
 window = webview.create_window(APP_NAME, f'http://127.0.0.1:{PORT}',
                                width=1440, height=960, min_size=(800, 600))
 window.events.closing += _on_closing
+
+
+def _native_dialog(kind, directory='', save_filename='', file_types=()):
+    t = webview.FileDialog.SAVE if kind == 'save' else webview.FileDialog.OPEN
+    r = window.create_file_dialog(t, directory=directory, save_filename=save_filename,
+                                  file_types=tuple(file_types))
+    if not r:
+        return ''
+    return r if isinstance(r, str) else r[0]
+
+
+if 'linear' in sys.modules:
+    sys.modules['linear'].NATIVE_DIALOG = _native_dialog
 webview.start()
