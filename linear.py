@@ -2736,9 +2736,6 @@ def _api_file():
                     mimetype='application/json')
 
 
-AUDIO_TYPES = ('Audio (*.wav;*.aif;*.aiff;*.flac;*.mp3)',)
-
-
 @app.route('/api/pick_dir', methods=['POST'])
 def _api_pick_dir():
     """Elige un sample (con preview) y devuelve su carpeta."""
@@ -2748,7 +2745,7 @@ def _api_pick_dir():
     f = _dialog('open', (
         'tell application "System Events" to activate\n'
         'POSIX path of (choose file with prompt "Elige un sample" '
-        f'of type {{"public.audio"}}{loc})'), directory=cur, file_types=AUDIO_TYPES)
+        f'{loc})'), directory=cur)
     path = (os.path.dirname(f) + '/') if f else ''
     return Response(json.dumps({'path': path}), mimetype='application/json')
 
