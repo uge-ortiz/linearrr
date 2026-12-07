@@ -312,6 +312,8 @@ class Sequencer:
         self._extra_ins = []   # resto de entradas MIDI → grabación/thru
         self._nk_in = None
         self._outs = []         # MidiOut por índice de port
+        self._out_by_name = {}  # nombre completo → índice en _outs
+        self._out_list = []     # puertos de salida disponibles (caché)
         self._play_start_tick = 0
         self._play_start_time = 0.0
         self._last_emit_tick = [-1] * 8   # por pista
@@ -407,6 +409,8 @@ class Sequencer:
         self.song_path = path
         self._remember_last_song(path)
         print(f"[LOAD] {path}")
+        if self._out_list:
+            self._resolve_track_outs()
         if self._outs:
             self.send_recall()
         return True
@@ -520,9 +524,8 @@ class Sequencer:
         if not _HAS_RTMIDI:
             return
         # Outs
-        for name, tag in [(config.MIDI_OUT_PORT, 'OUT1'),
-                          (config.MIDI_OUT_PORT2, 'OUT2')]:
-            self._outs.append(self._open_output(name, tag))
+        self.refresh_outs()
+        self._resolve_track_outs()
         # Teclado
         self._kb_in = self._open_input(config.MIDI_KB_PORT, self._on_keyboard, 'KB')
         # nanoKONTROL
@@ -547,6 +550,39 @@ class Sequencer:
             if inp:
                 self._extra_ins.append(inp)
 
+    def refresh_outs(self):
+        if _HAS_RTMIDI:
+            try: self._out_list = rtmidi.MidiOut().get_ports()
+            except Exception: pass
+        return self._out_list
+
+    def _full_out_name(self, name):
+        if not name:
+            return None
+        if name in self._out_list:
+            return name
+        return next((p for p in self._out_list if name in p), None)
+
+    def _out_index(self, name):
+        """Abre bajo demanda el puerto `name` y devuelve su índice en _outs."""
+        full = self._full_out_name(name)
+        if full is None:
+            return None
+        if full not in self._out_by_name:
+            self._outs.append(self._open_output(full, 'OUT'))
+            self._out_by_name[full] = len(self._outs) - 1
+        return self._out_by_name[full]
+
+    def _resolve_track_outs(self):
+        """Cada pista apunta a su salida por nombre; port = índice resuelto."""
+        legacy = [config.MIDI_OUT_PORT, config.MIDI_OUT_PORT2]
+        for t in self.song['tracks']:
+            name = t.get('out_name') or legacy[min(1, max(0, int(t.get('port', 0))))]
+            idx = self._out_index(name)
+            t['out_name'] = self._full_out_name(name) or name
+            if idx is not None:
+                t['port'] = idx
+
     def _open_output(self, name, tag):
         out = rtmidi.MidiOut()
         ports = out.get_ports()
@@ -563,8 +599,6 @@ class Sequencer:
 
     # ── Settings: cambio dinámico de puertos ────────────────────────────────
     PORT_SLOTS = [
-        ('midi_out',  'MIDI_OUT_PORT',  'OUT 1'),
-        ('midi_out2', 'MIDI_OUT_PORT2', 'OUT 2'),
         ('kb',        'MIDI_KB_PORT',   'KEYBOARD'),
         ('nano',      'NK_IN_PORT',     'CONTROLLER'),
     ]
@@ -633,21 +667,7 @@ class Sequencer:
         self._persist_settings()
 
     def _reopen_port(self, slot):
-        if slot == 'midi_out':
-            if self._outs and self._outs[0]:
-                try: self._outs[0].close_port()
-                except: pass
-            new = self._open_output(config.MIDI_OUT_PORT, 'OUT1')
-            if not self._outs: self._outs = [new, None]
-            else: self._outs[0] = new
-        elif slot == 'midi_out2':
-            if len(self._outs) > 1 and self._outs[1]:
-                try: self._outs[1].close_port()
-                except: pass
-            new = self._open_output(config.MIDI_OUT_PORT2, 'OUT2')
-            if len(self._outs) < 2: self._outs.append(new)
-            else: self._outs[1] = new
-        elif slot == 'kb':
+        if slot == 'kb':
             if self._kb_in:
                 try: self._kb_in.cancel_callback(); self._kb_in.close_port()
                 except: pass
@@ -903,7 +923,12 @@ class Sequencer:
 
     def set_track_port(self, port):
         with self._lock:
-            self.song['tracks'][self.song['cur_track']]['port'] = max(0, min(1, int(port)))
+            t = self.song['tracks'][self.song['cur_track']]
+            name = [config.MIDI_OUT_PORT, config.MIDI_OUT_PORT2][max(0, min(1, int(port)))]
+            idx = self._out_index(name)
+            if idx is not None:
+                t['port'] = idx
+                t['out_name'] = self._full_out_name(name)
             self.dirty = True
 
     def toggle_mute(self):
@@ -1074,11 +1099,19 @@ class Sequencer:
                 self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
         return sent
 
-    def set_track_type(self, track_type, sample_dir=None, recall=None):
+    def set_track_type(self, track_type, sample_dir=None, recall=None,
+                       out_name=None, channel=None):
         """Cambia tipo de pista. Si sampler + sample_dir → escanea samples."""
         with self._lock:
             t = self.song['tracks'][self.song['cur_track']]
             t['type'] = 'sampler' if track_type == 'sampler' else 'midi'
+            if out_name:
+                idx = self._out_index(out_name)
+                if idx is not None:
+                    t['out_name'] = self._full_out_name(out_name)
+                    t['port'] = idx
+            if channel is not None:
+                t['channel'] = max(0, min(15, int(channel)))
             if sample_dir is not None:
                 t['sample_dir'] = sample_dir
             # Escanear samples si es sampler
@@ -2953,6 +2986,9 @@ class Sequencer:
                 'track_name': self.song['tracks'][ct]['name'],
                 'track_mute': self.song['tracks'][ct]['mute'],
                 'track_port': self.song['tracks'][ct]['port'],
+                'track_out': self.song['tracks'][ct].get('out_name') or '',
+                'track_channel': self.song['tracks'][ct]['channel'],
+                'midi_outs': self._out_list,
                 'track_type': self.song['tracks'][ct].get('type', 'midi'),
                 'track_recall': [bool(self.song['tracks'][ct].get('recall_on')),
                                  self.song['tracks'][ct].get('recall_prog'),
@@ -3202,8 +3238,13 @@ def _api_cmd():
         if 'recall' in data:
             rc = (str(data['recall']).lower() == 'on',
                   data.get('recall_prog', 0), data.get('recall_bank', 0))
+        ch = data.get('channel')
         _seq.set_track_type(data.get('type', 'midi'),
-                             sample_dir=data.get('sample_dir'), recall=rc)
+                             sample_dir=data.get('sample_dir'), recall=rc,
+                             out_name=data.get('out'),
+                             channel=(int(ch) - 1) if ch is not None else None)
+    elif cmd == 'refresh_outs':
+        _seq.refresh_outs()
     elif cmd == 'send_recall':
         _seq.send_recall()
     elif cmd == 'next_sample':
@@ -3617,6 +3658,10 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
 .mod-lbl{color:#8C9AA3;letter-spacing:2px}
 .mod-val{color:#FFFFFF;min-width:56px;text-align:right;padding:2px 8px}
 .mod-row.readonly .mod-lbl, .mod-row.readonly .mod-val{color:#5A6A73}
+.mod-btns{display:flex;justify-content:flex-end;gap:16px;margin-top:18px}
+.mod-btn{font-size:14px;letter-spacing:3px;padding:6px 16px;border:1px solid #3A4A53;
+  color:#8C9AA3;border-radius:2px;cursor:pointer}
+.mod-btn.act{border-color:#FFD13A;color:#0F0F0F;background:#FFD13A}
 #modal-hint{font-size:10px;color:#5A6A73;margin-top:12px;letter-spacing:2px}
 
 /* ── Goto overlay ── */
@@ -3744,7 +3789,7 @@ body.view-macro #trk-tabs{display:none}
   <div id="modal">
     <div id="modal-title">—</div>
     <div id="modal-fields"></div>
-    <div id="modal-hint">TAB next · ENTER ok · ESC cancel · digits edit</div>
+    <div id="modal-hint">↑↓ campo · ←→ valor · ENTER ok · ESC cancel</div>
   </div>
 
   <div id="conf">
@@ -4072,7 +4117,8 @@ function applyState(s){
   fs.textContent=status;
   document.getElementById('ftr-song').textContent = (s.song_name||'UNTITLED').toUpperCase();
   fs.dataset.s=status;
-  let trkLabel = s.track_name + ' · OUT' + (s.track_port+1);
+  let trkLabel = s.track_name + (s.track_type === 'sampler' ? ' · SMP'
+    : ' · ' + (s.track_out||'—').slice(0,14).toUpperCase() + ' · CH' + ((s.track_channel||0)+1));
   if(s.track_type === 'sampler' && s.track_samples && s.track_samples.length > 0){
     const cur = s.track_current_program || 0;
     const samp = s.track_samples[cur] || '—';
@@ -4179,13 +4225,18 @@ function openModal(name){
     const rc = (_state && _state.track_recall) || [false, null, null];
     const rcProg = rc[1] ?? (_state && _state.track_current_program) ?? 0;
     const rcBank = rc[2] ?? 0;
-    _modal = {cmd:'set_track_type', title:'TRACK '+(curTrack())+' TYPE', cur:0, fields:[
+    cmd({cmd:'refresh_outs'});
+    const outs = (_state && _state.midi_outs && _state.midi_outs.length) ? _state.midi_outs : ['—'];
+    const oi = Math.max(0, outs.indexOf(_state && _state.track_out));
+    _modal = {cmd:'set_track_type', title:'TRACK '+(curTrack()), cur:0, fields:[
       {key:'type', label:'TYPE', value: isSampler?1:0, bool:true, labels:['MIDI','SAMPLER']},
-      {key:'sample_dir', label:'SAMPLE DIR', value: dir, string:true, picker:'dir'},
-      {key:'_info', label:'SAMPLES', value: samples.length, readonly:true},
-      {key:'recall', label:'RECALL (MIDI)', value: rc[0]?1:0, bool:true, labels:['OFF','ON']},
-      {key:'recall_prog', label:'RECALL PROG', value: rcProg, min:0, max:127},
-      {key:'recall_bank', label:'RECALL BANK', value: rcBank, min:0, max:127},
+      {key:'out', label:'OUTPUT', value: oi, cycle:true, labels: outs, whenType:0},
+      {key:'channel', label:'CHANNEL', value: ((_state && _state.track_channel)||0)+1, min:1, max:16, whenType:0},
+      {key:'sample_dir', label:'SAMPLE DIR', value: dir, string:true, picker:'dir', whenType:1},
+      {key:'_info', label:'SAMPLES', value: samples.length, readonly:true, whenType:1},
+      {key:'recall', label:'RECALL', value: rc[0]?1:0, bool:true, labels:['OFF','ON'], whenType:0},
+      {key:'recall_prog', label:'RECALL PROG', value: rcProg, min:0, max:127, whenType:0},
+      {key:'recall_bank', label:'RECALL BANK', value: rcBank, min:0, max:127, whenType:0},
     ]};
   } else if(name === 'transform'){
     const b = curBar();
@@ -4274,7 +4325,10 @@ function _visibleFields(){
   const opName = opField ? opField.labels[opField.value] : null;
   const useSelF = _modal.fields.find(f => f.key === 'use_sel');
   const useSel = useSelF ? !!useSelF.value : false;
+  const typeF = _modal.fields.find(f => f.key === 'type');
+  const typeV = typeF ? (typeF.value?1:0) : null;
   return _modal.fields.filter(f => {
+    if(f.whenType !== undefined && typeV !== null && f.whenType !== typeV) return false;
     if(f.hideWhenSel && useSel) return false;
     if(f.showFor && opName) return f.showFor.includes(opName);
     if(f.hideFor && opName) return !f.hideFor.includes(opName);
@@ -4303,7 +4357,7 @@ function renderModal(){
   visible.forEach((f,vi)=>{
     const i = _modal.fields.indexOf(f);
     const row = document.createElement('div');
-    row.className = 'mod-row' + (i===_modal.cur?' act':'');
+    row.className = 'mod-row' + (i===_modal.cur && _modal.btn==null ?' act':'');
     let v;
     if(f.cycle) v = (f.labels[f.value]||'?').toUpperCase();
     else if(f.bool) v = f.labels ? f.labels[f.value?1:0] : (f.value?'ON':'OFF');
@@ -4321,113 +4375,122 @@ function renderModal(){
     row.innerHTML = '<span class="mod-lbl">'+f.label+'</span><span class="mod-val">'+v+'</span>';
     c.appendChild(row);
   });
+  const btns = document.createElement('div');
+  btns.className = 'mod-btns';
+  ['OK','CANCEL'].forEach((t,bi)=>{
+    const b = document.createElement('span');
+    b.className = 'mod-btn' + (_modal.btn===bi ? ' act' : '');
+    b.textContent = t;
+    b.onclick = ()=>{ bi===0 ? modalSubmit() : modalClose(); };
+    btns.appendChild(b);
+  });
+  c.appendChild(btns);
 }
-function modalHandle(e){
-  if(!_modal) return false;
-  if(e.key==='Escape'){ _modal=null; renderModal(); e.preventDefault(); return true; }
-  if(e.key==='Tab'){
-    const visible = _visibleFields();
-    if(visible.length === 0) return true;
-    const curField = _modal.fields[_modal.cur];
-    let vi = visible.indexOf(curField);
-    if(vi < 0) vi = 0;
-    const d = e.shiftKey ? -1 : 1;
-    let attempts = visible.length;
-    while(attempts-- > 0){
-      vi = (vi + d + visible.length) % visible.length;
-      if(!visible[vi].readonly) break;
-    }
-    _modal.cur = _modal.fields.indexOf(visible[vi]);
-    _modalFresh = true;
-    // Si el nuevo field es note, armar captura
-    const nf = visible[vi];
-    if(nf && nf.note) cmd({cmd:'arm_note_capture', armed:true, clear:true});
-    else if(_state && _state.modal_capture_armed) cmd({cmd:'arm_note_capture', armed:false});
-    renderModal(); e.preventDefault(); return true;
+function modalClose(){ _modal=null; renderModal(); }
+function _modalArm(f){
+  if(f && f.note) cmd({cmd:'arm_note_capture', armed:true, clear:true});
+  else if(_state && _state.modal_capture_armed) cmd({cmd:'arm_note_capture', armed:false});
+}
+function modalMove(d){
+  const vis = _visibleFields().filter(f => !f.readonly);
+  // posiciones: campos editables + botones OK(0)/CANCEL(1) al final
+  let pos = _modal.btn!=null ? vis.length + _modal.btn : vis.indexOf(_modal.fields[_modal.cur]);
+  if(pos < 0) pos = 0;
+  const n = vis.length + 2;
+  pos = (pos + d + n) % n;
+  if(pos >= vis.length){ _modal.btn = pos - vis.length; _modalArm(null); }
+  else { _modal.btn = null; _modal.cur = _modal.fields.indexOf(vis[pos]); _modalArm(vis[pos]); }
+  _modalFresh = true;
+  renderModal();
+}
+function modalSubmit(){
+  if(!_modal) return;
+  const p = {cmd: _modal.cmd};
+  _visibleFields().forEach(f=>{
+    if(f.readonly || f.key.startsWith('_')) return;
+    if(f.cycle) p[f.key] = f.labels[f.value];
+    else if(f.bool) p[f.key] = f.labels ? f.labels[f.value?1:0].toLowerCase() : !!f.value;
+    else if(f.string) p[f.key] = f.value || '';
+    else p[f.key] = parseInt(f.value,10)||0;
+  });
+  const opF = _modal.fields.find(f => f.key === 'op');
+  if(opF && !p.op) p.op = opF.labels[opF.value];
+  if((p.use_sel === 'selection' || p.use_sel === true) && _state && _state.sel){
+    p.tick_start = _state.sel.tick_start;
+    p.tick_end = _state.sel.tick_end;
+    delete p.from_bar;
+    delete p.to_bar;
   }
-  if(e.key==='Enter'){
-    // Si el campo activo es string + picker, abrir Finder nativo
-    const fcur = _modal.fields[_modal.cur];
-    if(fcur && fcur.string){
-      if(fcur.picker === 'dir'){
-        fetch('/api/pick_dir', {method:'POST'})
-          .then(r => r.json())
-          .then(d => {
-            if(d.path){ fcur.value = d.path; renderModal(); }
-          });
-      } else {
-        const v = prompt(fcur.label+':', fcur.value||'');
-        if(v !== null){ fcur.value = v; renderModal(); }
-      }
-      e.preventDefault(); return true;
-    }
-    const p = {cmd: _modal.cmd};
-    const visibleSubmit = _visibleFields();
-    visibleSubmit.forEach(f=>{
-      if(f.readonly || f.key.startsWith('_')) return;
-      if(f.cycle){
-        p[f.key] = f.labels[f.value];
-      } else if(f.bool){
-        p[f.key] = f.labels ? f.labels[f.value?1:0].toLowerCase() : !!f.value;
-      } else if(f.string){
-        p[f.key] = f.value || '';
-      } else {
-        p[f.key] = parseInt(f.value,10)||0;
-      }
-    });
-    const opF = _modal.fields.find(f => f.key === 'op');
-    if(opF && !p.op) p.op = opF.labels[opF.value];
-    // RANGE: si use_sel = 'selection' y hay sel, mandar tick_start/end
-    if((p.use_sel === 'selection' || p.use_sel === true) && _state && _state.sel){
-      p.tick_start = _state.sel.tick_start;
-      p.tick_end = _state.sel.tick_end;
-      delete p.from_bar;
-      delete p.to_bar;
-    }
-    delete p.use_sel;
-    if(p.all !== undefined) p.all = !!p.all;
-    if(p.track === 0) p.track = null;
-    cmd(p);
-    _modal=null; renderModal();
-    e.preventDefault(); return true;
-  }
-  const f = _modal.fields[_modal.cur];
-  if(f.readonly || f.string){
-    return true;
-  }
+  delete p.use_sel;
+  if(p.all !== undefined) p.all = !!p.all;
+  if(p.track === 0) p.track = null;
+  cmd(p);
+  modalClose();
+}
+function modalStep(f, d){
   if(f.cycle){
-    if(e.key==='ArrowUp' || e.key==='ArrowDown'){
-      const n = f.labels.length;
-      f.value = (f.value + (e.key==='ArrowUp'?-1:1) + n) % n;
-      renderModal(); e.preventDefault(); return true;
-    }
-    return true;
-  }
-  if(f.bool){
-    if(e.key==='ArrowUp' || e.key==='ArrowDown' || e.code && e.code.startsWith('Digit')){
-      f.value = !f.value;
-      renderModal(); e.preventDefault(); return true;
-    }
+    const n = f.labels.length;
+    f.value = (f.value + d + n) % n;
+  } else if(f.bool){
+    f.value = !f.value;
   } else {
     const mn = f.min!==undefined ? f.min : 0;
     const mx = f.max!==undefined ? f.max : 9999;
+    f.value = Math.max(mn, Math.min(mx, (parseInt(f.value,10)||0) + d));
+    _modalFresh = true;
+  }
+  renderModal(); modalAudition();
+}
+function modalHandle(e){
+  if(!_modal) return false;
+  const k = e.key;
+  const done = ()=>{ e.preventDefault(); return true; };
+  if(k==='Escape'){ modalClose(); return done(); }
+  if(k==='Tab'){ modalMove(e.shiftKey?-1:1); return done(); }
+  if(k==='ArrowUp'){ modalMove(-1); return done(); }
+  if(k==='ArrowDown'){ modalMove(1); return done(); }
+  if(_modal.btn!=null){
+    if(k==='ArrowLeft' || k==='ArrowRight'){ _modal.btn = 1 - _modal.btn; renderModal(); return done(); }
+    if(k==='Enter'){ _modal.btn===0 ? modalSubmit() : modalClose(); return done(); }
+    return true;
+  }
+  const f = _modal.fields[_modal.cur];
+  if(k==='Enter'){
+    if(f && f.string && !e.shiftKey && !e.metaKey){
+      if(f.picker === 'dir'){
+        fetch('/api/pick_dir', {method:'POST'}).then(r => r.json())
+          .then(d => { if(d.path){ f.value = d.path; renderModal(); } });
+      } else {
+        const v = prompt(f.label+':', f.value||'');
+        if(v !== null){ f.value = v; renderModal(); }
+      }
+      return done();
+    }
+    modalSubmit(); return done();
+  }
+  if(!f || f.readonly || f.string) return true;
+  const big = e.shiftKey && !f.cycle && !f.bool ? 10 : 1;
+  if(k==='ArrowRight'){ modalStep(f, big); return done(); }
+  if(k==='ArrowLeft'){ modalStep(f, -big); return done(); }
+  if(f.bool && e.code && (e.code.startsWith('Digit') || e.code==='Space')){ modalStep(f, 1); return done(); }
+  if(!f.cycle && !f.bool){
+    const mn = f.min!==undefined ? f.min : 0;
+    const mx = f.max!==undefined ? f.max : 9999;
     if(e.code && e.code.startsWith('Digit')){
-      const d = e.code.slice(5);
-      let v = parseInt(_modalFresh ? d : String(f.value)+d, 10) || 0;
+      const dg = e.code.slice(5);
+      const v = parseInt(_modalFresh ? dg : String(f.value)+dg, 10) || 0;
       _modalFresh = false;
       f.value = Math.max(mn, Math.min(mx, v));
-      renderModal(); modalAudition(); e.preventDefault(); return true;
+      renderModal(); modalAudition(); return done();
     }
-    if(e.key==='Backspace'){
-      const s = String(f.value);
-      const empty = s.length<=1;
-      let v = empty ? 0 : parseInt(s.slice(0,-1),10)||0;
+    if(k==='Backspace'){
+      const st = String(f.value);
+      const empty = st.length<=1;
+      const v = empty ? 0 : parseInt(st.slice(0,-1),10)||0;
       _modalFresh = empty;
       f.value = Math.max(mn, Math.min(mx, v));
-      renderModal(); modalAudition(); e.preventDefault(); return true;
+      renderModal(); modalAudition(); return done();
     }
-    if(e.key==='ArrowUp'){ f.value = Math.min(mx, parseInt(f.value,10)+1); _modalFresh = true; renderModal(); modalAudition(); e.preventDefault(); return true; }
-    if(e.key==='ArrowDown'){ f.value = Math.max(mn, parseInt(f.value,10)-1); _modalFresh = true; renderModal(); modalAudition(); e.preventDefault(); return true; }
   }
   return true;  // bloquea cualquier otra tecla
 }
