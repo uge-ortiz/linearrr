@@ -1630,8 +1630,9 @@ class Sequencer:
         return lo, hi
 
     def copy_range(self, from_bar=1, to_bar=2, from_track=1, to_track=1,
-                    times=1, mode='merge', tick_start=None, tick_end=None):
-        """TIMES = N copias adicionales."""
+                    times=1, mode='merge', tick_start=None, tick_end=None,
+                    dest_bar=None, dest_step=None):
+        """TIMES = N copias. Destino = DEST BAR/STEP, o justo tras el rango."""
         with self._lock:
             lo, hi = self._range_bounds(from_bar, to_bar, tick_start, tick_end)
             span = hi - lo
@@ -1639,8 +1640,11 @@ class Sequencer:
                 return
             src_t = max(0, min(7, int(from_track)-1))
             dst_t = max(0, min(7, int(to_track)-1))
-            # Destino: por defecto inicio justo después del rango copiado
             base_tick = hi
+            if dest_bar is not None:
+                base_tick = (max(1, int(dest_bar)) - 1) * self._bar_ticks()
+                if dest_step is not None:
+                    base_tick += (max(1, int(dest_step)) - 1) * ticks_per_step(self.song['resolution'])
             src_evs = self.song['tracks'][src_t]['events']
             to_copy = [dict(e) for e in src_evs if lo <= e['tick'] < hi]
             n_copies = max(1, int(times))
@@ -2967,6 +2971,8 @@ class Sequencer:
                 'ts': time.time(),
                 'bpm': self.song['bpm'],
                 'resolution': self.song['resolution'],
+                'bar_ticks': self._bar_ticks(),
+                'step_ticks': ticks_per_step(self.song['resolution']),
                 'locator': self._tick_to_locator(self.song['locator_tick'],
                                                   self.song['resolution']),
                 'cur_track': ct,
@@ -3349,7 +3355,9 @@ def _api_cmd():
                         times=data.get('times',1),
                         mode=data.get('mode','merge'),
                         tick_start=data.get('tick_start'),
-                        tick_end=data.get('tick_end'))
+                        tick_end=data.get('tick_end'),
+                        dest_bar=data.get('dest_bar'),
+                        dest_step=data.get('dest_step'))
     elif cmd == 'loop_range':
         _seq.loop_range(from_bar=data.get('from_bar',1),
                         to_bar=data.get('to_bar',2),
@@ -4249,15 +4257,29 @@ function openModal(name){
                         labels:['BARS','SELECTION']};
   if(name === 'copy'){
     const b = curBar();
+    const bt = (_state && _state.bar_ticks) || 1, st = (_state && _state.step_ticks) || 1;
+    const spb = Math.max(1, Math.round(bt / st));
+    const endT = hasSel ? _state.sel.tick_end : b * bt;
+    const dst = [Math.floor(endT / bt) + 1, Math.floor((endT % bt) / st) + 1];
     _modal = {cmd:'copy_range', title:'COPY EVENTS', cur:0, fields:[
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
       {key:'from_track', label:'FROM TRK', value: curTrack(), min:1, max:8},
       {key:'to_track',   label:'TO TRK',   value: curTrack(), min:1, max:8},
+      {key:'dest_bar',   label:'DEST BAR',  value: dst[0], min:1, dest:true},
+      {key:'dest_step',  label:'DEST STEP', value: dst[1], min:1, max: spb, dest:true},
       {key:'times',      label:'TIMES',    value: 1,  min:1},
       {key:'mode',       label:'MODE',     value: 0, bool:true, labels:['MERGE','REPLACE']},
-    ]};
+    ], sync: ()=>{
+      const F = k => _modal.fields.find(f => f.key === k);
+      const db = F('dest_bar'), ds = F('dest_step');
+      if(db.touched || ds.touched) return;
+      const useSel = F('use_sel').value && hasSel;
+      const e = useSel ? _state.sel.tick_end : Math.max(F('from_bar').value, F('to_bar').value - 1) * bt;
+      db.value = Math.floor(e / bt) + 1;
+      ds.value = Math.floor((e % bt) / st) + 1;
+    }};
   } else if(name === 'loop'){
     const b = curBar();
     _modal = {cmd:'loop_range', title:'COPY BARS (REPEAT)', cur:0, fields:[
@@ -4409,6 +4431,7 @@ function renderModal(){
     return;
   }
   m.classList.add('on');
+  if(_modal.sync) _modal.sync();
   document.getElementById('modal-title').textContent = _modal.title;
   const c = document.getElementById('modal-fields');
   c.innerHTML='';
@@ -4472,6 +4495,7 @@ function modalSubmit(){
   const p = {cmd: _modal.cmd};
   _visibleFields().forEach(f=>{
     if(f.readonly || f.key.startsWith('_')) return;
+    if(f.dest && !_modal.fields.some(x => x.dest && x.touched)) return;
     if(f.cycle) p[f.key] = f.labels[f.value];
     else if(f.bool) p[f.key] = f.labels ? f.labels[f.value?1:0].toLowerCase() : !!f.value;
     else if(f.string) p[f.key] = f.value || '';
@@ -4492,6 +4516,7 @@ function modalSubmit(){
   modalClose();
 }
 function modalStep(f, d){
+  f.touched = true;
   if(f.cycle){
     const n = f.labels.length;
     f.value = (f.value + d + n) % n;
@@ -4541,6 +4566,7 @@ function modalHandle(e){
     const mn = f.min!==undefined ? f.min : 0;
     const mx = f.max!==undefined ? f.max : 9999;
     if(e.code && e.code.startsWith('Digit')){
+      f.touched = true;
       const dg = e.code.slice(5);
       const v = parseInt(_modalFresh ? dg : String(f.value)+dg, 10) || 0;
       _modalFresh = false;
@@ -4548,6 +4574,7 @@ function modalHandle(e){
       renderModal(); modalAudition(); return done();
     }
     if(k==='Backspace'){
+      f.touched = true;
       const st = String(f.value);
       const empty = st.length<=1;
       const v = empty ? 0 : parseInt(st.slice(0,-1),10)||0;
