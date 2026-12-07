@@ -3120,7 +3120,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
 /* ── Header (compacto) ── */
 #hdr{position:absolute;left:32px;top:24px;right:32px;height:72px;
   display:flex;align-items:center;justify-content:space-between}
-#hdr-title{font-size:24px;line-height:72px;color:#8C9AA3;letter-spacing:6px}
+#hdr-title{height:72px;display:flex;align-items:center;color:#FFFFFF}
+#logo{height:24px;width:auto;display:block}
 #hdr-locator{font-size:60px;line-height:72px;color:#FFD13A;letter-spacing:6px;
   transition:color .12s;font-weight:400}
 #hdr-locator.playing{color:#5BD075}
@@ -3436,7 +3437,7 @@ body.view-macro #trk-tabs{display:none}
 <body><div id="root">
 
   <div id="hdr">
-    <div id="hdr-title">SEQ</div>
+    <div id="hdr-title"><svg id="logo" aria-label="linearrr" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 62 7" shape-rendering="crispEdges" fill="currentColor"><rect x="1" y="0" width="1" height="1"/><rect x="10" y="0" width="2" height="1"/><rect x="0" y="1" width="2" height="1"/><rect x="0" y="2" width="2" height="1"/><rect x="9" y="2" width="2" height="1"/><rect x="16" y="2" width="5" height="1"/><rect x="24" y="2" width="5" height="1"/><rect x="32" y="2" width="5" height="1"/><rect x="41" y="2" width="1" height="1"/><rect x="43" y="2" width="3" height="1"/><rect x="48" y="2" width="1" height="1"/><rect x="51" y="2" width="3" height="1"/><rect x="56" y="2" width="2" height="1"/><rect x="59" y="2" width="2" height="1"/><rect x="0" y="3" width="2" height="1"/><rect x="10" y="3" width="2" height="1"/><rect x="15" y="3" width="2" height="1"/><rect x="21" y="3" width="1" height="1"/><rect x="23" y="3" width="2" height="1"/><rect x="28" y="3" width="1" height="1"/><rect x="36" y="3" width="2" height="1"/><rect x="40" y="3" width="3" height="1"/><rect x="49" y="3" width="2" height="1"/><rect x="57" y="3" width="2" height="1"/><rect x="0" y="4" width="2" height="1"/><rect x="10" y="4" width="2" height="1"/><rect x="15" y="4" width="2" height="1"/><rect x="20" y="4" width="2" height="1"/><rect x="23" y="4" width="7" height="1"/><rect x="32" y="4" width="6" height="1"/><rect x="40" y="4" width="2" height="1"/><rect x="49" y="4" width="1" height="1"/><rect x="57" y="4" width="1" height="1"/><rect x="0" y="5" width="1" height="1"/><rect x="11" y="5" width="1" height="1"/><rect x="15" y="5" width="2" height="1"/><rect x="20" y="5" width="2" height="1"/><rect x="24" y="5" width="1" height="1"/><rect x="31" y="5" width="2" height="1"/><rect x="36" y="5" width="2" height="1"/><rect x="40" y="5" width="2" height="1"/><rect x="48" y="5" width="2" height="1"/><rect x="56" y="5" width="2" height="1"/><rect x="0" y="6" width="6" height="1"/><rect x="8" y="6" width="6" height="1"/><rect x="15" y="6" width="2" height="1"/><rect x="20" y="6" width="1" height="1"/><rect x="24" y="6" width="5" height="1"/><rect x="32" y="6" width="5" height="1"/><rect x="41" y="6" width="1" height="1"/><rect x="48" y="6" width="2" height="1"/><rect x="56" y="6" width="2" height="1"/></svg></div>
     <div id="hdr-locator">001.01.16</div>
     <div id="hdr-right">
       <div id="hdr-res">1/16</div>
