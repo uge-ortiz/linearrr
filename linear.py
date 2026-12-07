@@ -999,12 +999,21 @@ class Sequencer:
                 port = t['port']
                 out = self._outs[port] if port < len(self._outs) else None
                 if out:
-                    # El banco solo surte efecto si le sigue un PC
+                    # El banco solo surte efecto si le sigue un PC: se reenvía el
+                    # programa vigente (fader o panel del sinte), nunca un 0 inventado
+                    ct = self.song['cur_track']
+                    prog = t.get('current_program')
+                    if prog is None:
+                        prog = self._known[ct]['program']
                     try:
                         self._send_bank(out, ch, v)
-                        out.send_message([0xC0|ch, int(t.get('current_program') or 0)])
+                        if prog is not None:
+                            out.send_message([0xC0|ch, int(prog)])
                     except: pass
-                    self._mark_known(ch, int(t.get('current_program') or 0), v, port)
+                    self._mark_known(ch, prog, v, port)
+                    if prog is None:
+                        self._flash_label = f"BANK {v} · ELIGE PROG (FADER 1)"
+                        self._flash_dur = 3.0
 
     def _mark_known(self, ch, program=None, bank=None, port=None):
         """Apunta el programa/banco vigente en las pistas MIDI de ese canal (y puerto)."""
