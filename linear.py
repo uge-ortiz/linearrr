@@ -508,11 +508,11 @@ class Sequencer:
             self.loop_on = not self.loop_on
 
     def set_loop_playback(self, from_bar, to_bar):
-        """Activa loop entre from_bar..to_bar (TO exclusivo). Setea sel + loop_on."""
+        """Activa loop entre from_bar..to_bar (TO incluido). Setea sel + loop_on."""
         with self._lock:
             bt = self._bar_ticks()
             lo = max(0, int(from_bar)-1) * bt
-            hi = max(int(from_bar), int(to_bar)-1) * bt
+            hi = max(int(from_bar), int(to_bar)) * bt
             if hi <= lo:
                 return
             self.song['sel'] = {'tick_start': lo, 'tick_end': hi, 'anchor': lo}
@@ -1626,7 +1626,7 @@ class Sequencer:
             return int(tick_start), int(tick_end)
         bt = self._bar_ticks()
         lo = max(0, int(from_bar)-1) * bt
-        hi = max(int(from_bar), int(to_bar)-1) * bt
+        hi = max(int(from_bar), int(to_bar)) * bt
         return lo, hi
 
     def copy_range(self, from_bar=1, to_bar=2, from_track=1, to_track=1,
@@ -4264,7 +4264,7 @@ function openModal(name){
     _modal = {cmd:'copy_range', title:'COPY EVENTS', cur:0, fields:[
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
-      {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
+      {key:'to_bar',   label:'TO BAR',   value: b, min:1, hideWhenSel:true},
       {key:'from_track', label:'FROM TRK', value: curTrack(), min:1, max:8},
       {key:'to_track',   label:'TO TRK',   value: curTrack(), min:1, max:8},
       {key:'dest_bar',   label:'DEST BAR',  value: dst[0], min:1, dest:true},
@@ -4276,7 +4276,7 @@ function openModal(name){
       const db = F('dest_bar'), ds = F('dest_step');
       if(db.touched || ds.touched) return;
       const useSel = F('use_sel').value && hasSel;
-      const e = useSel ? _state.sel.tick_end : Math.max(F('from_bar').value, F('to_bar').value - 1) * bt;
+      const e = useSel ? _state.sel.tick_end : Math.max(F('from_bar').value, F('to_bar').value) * bt;
       db.value = Math.floor(e / bt) + 1;
       ds.value = Math.floor((e % bt) / st) + 1;
     }};
@@ -4285,7 +4285,7 @@ function openModal(name){
     _modal = {cmd:'loop_range', title:'COPY BARS (REPEAT)', cur:0, fields:[
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
-      {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
+      {key:'to_bar',   label:'TO BAR',   value: b, min:1, hideWhenSel:true},
       {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8},
       {key:'times',    label:'TIMES',    value: 2,   min:1},
       {key:'mode',     label:'MODE',     value: 0, bool:true, labels:['MERGE','REPLACE']},
@@ -4302,7 +4302,7 @@ function openModal(name){
     const b = curBar();
     _modal = {cmd:'set_loop_playback', title:'LOOP PLAYBACK', cur:0, fields:[
       {key:'from_bar', label:'FROM BAR', value: b,   min:1},
-      {key:'to_bar',   label:'TO BAR',   value: b+2, min:1},
+      {key:'to_bar',   label:'TO BAR',   value: b+1, min:1},
     ]};
   } else if(name === 'track_type'){
     const isSampler = _state && _state.track_type === 'sampler';
@@ -4338,7 +4338,7 @@ function openModal(name){
                'rand_sample','shuffle']},
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
-      {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
+      {key:'to_bar',   label:'TO BAR',   value: b, min:1, hideWhenSel:true},
       {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8,
        hideFor:['move']},
       {key:'factor',   label:'FACTOR %', value: 100, min:1, max:400,
@@ -4394,7 +4394,7 @@ function openModal(name){
     _modal = {cmd:'erase_range', title:'ERASE EVENTS', cur:0, fields:[
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
-      {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
+      {key:'to_bar',   label:'TO BAR',   value: b, min:1, hideWhenSel:true},
       {key:'track',    label:'TRK (0=ALL)', value: 0, min:0, max:8},
       {key:'event_type', label:'TYPE', value: 0, cycle:true,
        labels:['all','note','cc','prog','bank']},
