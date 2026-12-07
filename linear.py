@@ -3160,7 +3160,8 @@ def _api_cmd():
     data = request.get_json(force=True, silent=True) or {}
     cmd = data.get('cmd')
     if cmd not in ('select_event',):
-        print(f"[CMD] {cmd} running={_seq.running} loop={_seq.loop_on} rec={_seq.recording}")
+        extra = f" {data}" if cmd == 'key_debug' else ''
+        print(f"[CMD] {cmd} running={_seq.running} loop={_seq.loop_on} rec={_seq.recording}{extra}")
     if cmd in _UNDO_CMDS:
         _seq.push_undo()
     if cmd == 'select_track':
@@ -4458,6 +4459,13 @@ document.addEventListener('keydown', e=>{
   // Modal genérico tiene prioridad absoluta
   if(modalHandle(e)) return;
 
+  // Retro por vueltas: Alt+Shift+R. WebKit puede dar e.key raro con Alt (‰, ®…)
+  if(e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey){
+    const isR = e.code==='KeyR' || e.keyCode===82 || (e.key||'').toLowerCase()==='r';
+    cmd({cmd:'key_debug', key:e.key, code:e.code, kc:e.keyCode});
+    if(isR){ cmd({cmd:'retro_capture_laps'}); e.preventDefault(); return; }
+  }
+
   // ── Modo numérico activo (I/D/T): solo acepta dígitos, Enter, Esc; cualquier otra cancela
   if(_barMode){
     if(e.code && e.code.startsWith('Digit')){
@@ -4619,7 +4627,6 @@ document.addEventListener('keydown', e=>{
   }
   else if(e.key===' '){ cmd({cmd:'play'}); e.preventDefault(); }
   else if(e.key==='0'){ cmd({cmd:'rewind'}); e.preventDefault(); }
-  else if(e.code==='KeyR' && e.altKey && e.shiftKey){ cmd({cmd:'retro_capture_laps'}); e.preventDefault(); }
   else if(e.key==='R'){ cmd({cmd:'retro_capture'}); e.preventDefault(); }
   else if(e.key==='r'){ cmd({cmd:'toggle_record'}); e.preventDefault(); }
   // F1-F8 → set resolución directa (1, 2, 4, 8, 16, 32, 64, 128)
