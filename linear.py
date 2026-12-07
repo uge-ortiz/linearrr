@@ -2576,7 +2576,9 @@ class Sequencer:
 
     def _fmt_len(self, ev):
         x = self._len_steps_of(ev)
-        return f"{int(x)}st" if abs(x - round(x)) < 0.05 and x >= 1 else f"{x:.1f}st"
+        if x >= 10 or (abs(x - round(x)) < 0.05 and x >= 1):
+            return f"{int(round(x))}st"
+        return f"{x:.1f}st"
 
     def _inherited_routing(self):
         """Programa/banco que sonará en el locator: última nota anterior que lo fija;
@@ -4471,13 +4473,13 @@ document.addEventListener('keydown', e=>{
     e.preventDefault();
   } else if(e.key==='ArrowUp')    {
     if(e.shiftKey) cmd({cmd:'extend_sel', dir:'up', gran: e.altKey?'bar':'step'});
-    else if(e.altKey) cmd({cmd:'nav_event_in_step', dir:'prev'});
+    else if(e.altKey) cmd({cmd:'edit', delta: 1});
     else cmd({cmd:'locator', dir:'left'});
     e.preventDefault();
   }
   else if(e.key==='ArrowDown')    {
     if(e.shiftKey) cmd({cmd:'extend_sel', dir:'down', gran: e.altKey?'bar':'step'});
-    else if(e.altKey) cmd({cmd:'nav_event_in_step', dir:'next'});
+    else if(e.altKey) cmd({cmd:'edit', delta: -1});
     else cmd({cmd:'locator', dir:'right'});
     e.preventDefault();
   }
