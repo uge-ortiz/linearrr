@@ -2378,6 +2378,12 @@ class Sequencer:
             rng = self._FIELD_RANGES.get(key)
             if not rng:
                 return
+            if key == 'len_steps' and ev.get('len_ticks'):
+                # Nota grabada en tiempo real: partir de su duración real
+                cur = max(1, round(self._len_steps_of(ev)))
+                ev.pop('len_ticks', None)
+            if cur is None and key in ('program', 'bank'):
+                cur = self._inherited_routing().get(key)
             if cur is None and key == 'vol':
                 cur = 127          # sin fijar = nivel pleno; el primer '-' ya baja
             elif cur is None and key in ('program','bank'):
@@ -2461,7 +2467,7 @@ class Sequencer:
             return {'cells': [loc, 'NOTE',
                               note_name(ev['note']),
                               f"V{ev['vel']}",
-                              f"{ev.get('len_steps',1)}st",
+                              self._fmt_len(ev),
                               str(ev['vol']) if ev.get('vol') is not None else '·',
                               f"{int(ev['micro']*100):+d}%",
                               f"{int(ev['gate']*100)}%",
@@ -2528,9 +2534,21 @@ class Sequencer:
             elif ev is None:
                 slots.append({'label':lbl, 'value':'—', 'disabled':True})
             else:
-                disp = self._fmt_ribbon_val(t, key, own)
+                disp = (self._fmt_len(ev) if key == 'len_steps'
+                        else self._fmt_ribbon_val(t, key, own))
                 slots.append({'label':lbl, 'value':disp, 'disabled':False})
         return slots
+
+    def _len_steps_of(self, ev):
+        """Duración en steps; usa len_ticks (real-time) si existe."""
+        if ev.get('len_ticks'):
+            tps = ticks_per_step(ev.get('res', self.song['resolution']))
+            return ev['len_ticks'] / max(1, tps)
+        return ev.get('len_steps', 1)
+
+    def _fmt_len(self, ev):
+        x = self._len_steps_of(ev)
+        return f"{int(x)}st" if abs(x - round(x)) < 0.05 and x >= 1 else f"{x:.1f}st"
 
     def _inherited_routing(self):
         """Programa/banco que sonará en el locator: última nota anterior que lo fija;
