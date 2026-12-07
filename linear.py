@@ -3811,7 +3811,7 @@ body.view-macro #trk-tabs{display:none}
   <div id="modal">
     <div id="modal-title">—</div>
     <div id="modal-fields"></div>
-    <div id="modal-hint">↑↓ campo · ←→ valor · ENTER ok · ESC cancel</div>
+    <div id="modal-hint">TAB campo · ↑↓ valor · ENTER ok · ESC cancel</div>
   </div>
 
   <div id="conf">
@@ -4536,10 +4536,8 @@ function modalHandle(e){
   const done = ()=>{ e.preventDefault(); return true; };
   if(k==='Escape'){ modalClose(); return done(); }
   if(k==='Tab'){ modalMove(e.shiftKey?-1:1); return done(); }
-  if(k==='ArrowUp'){ modalMove(-1); return done(); }
-  if(k==='ArrowDown'){ modalMove(1); return done(); }
   if(_modal.btn!=null){
-    if(k==='ArrowLeft' || k==='ArrowRight'){ _modal.btn = 1 - _modal.btn; renderModal(); return done(); }
+    if(k.startsWith('Arrow')){ _modal.btn = 1 - _modal.btn; renderModal(); return done(); }
     if(k==='Enter'){ _modal.btn===0 ? modalSubmit() : modalClose(); return done(); }
     return true;
   }
@@ -4559,8 +4557,8 @@ function modalHandle(e){
   }
   if(!f || f.readonly || f.string) return true;
   const big = e.shiftKey && !f.cycle && !f.bool ? 10 : 1;
-  if(k==='ArrowRight'){ modalStep(f, big); return done(); }
-  if(k==='ArrowLeft'){ modalStep(f, -big); return done(); }
+  if(k==='ArrowUp' || k==='ArrowRight'){ modalStep(f, big); return done(); }
+  if(k==='ArrowDown' || k==='ArrowLeft'){ modalStep(f, -big); return done(); }
   if(f.bool && e.code && (e.code.startsWith('Digit') || e.code==='Space')){ modalStep(f, 1); return done(); }
   if(!f.cycle && !f.bool){
     const mn = f.min!==undefined ? f.min : 0;
