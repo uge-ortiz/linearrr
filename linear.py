@@ -298,6 +298,7 @@ class Sequencer:
         self._flash_dur = 1.5
         self._flash_warn = False
         self._on_count = {}   # (id(out), ch, note) → notas sonando: el off solo sale con la última
+        self._lap = 0        # vueltas de loop desde el play (retro por vueltas)
         self.ev_filter = 'all'  # vista de lista: all | note | cc
         self._retro_buf = []   # [{'note','vel','tick','t','len'}] tocado en play sin REC
         self._retro_stop_t = None
@@ -1343,8 +1344,13 @@ class Sequencer:
     def _retro_note(self, note, vel, is_on):
         tick = self._now_tick()
         if is_on:
+            lap = self._lap
+            sel = self.song['sel']
+            if self.loop_on and sel and tick >= sel['tick_end']:
+                tick -= sel['tick_end'] - sel['tick_start']   # aún no se procesó la vuelta
+                lap += 1
             self._retro_buf.append({'note': note, 'vel': vel, 'tick': tick,
-                                    't': time.perf_counter(), 'len': None})
+                                    't': time.perf_counter(), 'len': None, 'lap': lap})
             del self._retro_buf[:-self.RETRO_MAX]
             return
         for e in reversed(self._retro_buf):
@@ -1393,6 +1399,54 @@ class Sequencer:
             self._flash_label = f"T{ct+1} ● RETRO {len(evs)} NOTAS"
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
 
+    def retro_capture_laps(self):
+        """Con loop: coloca cada vuelta tocada una detrás de otra (vuelta 1 en
+        el loop, vuelta 2 justo después…). Abre hueco desplazando lo que hubiera
+        detrás y rellena el resto de pistas repitiendo el loop."""
+        with self._lock:
+            sel = self.song['sel']
+            if not (self.loop_on and sel) or not self._retro_buf:
+                self._flash_label = ("RETRO VUELTAS: ACTIVA UN LOOP" if not (self.loop_on and sel)
+                                     else "RETRO: NADA QUE CAPTURAR")
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
+                return
+            lo, hi = sel['tick_start'], sel['tick_end']
+            span = hi - lo
+            evs = list(self._retro_buf)
+            first = min(e['lap'] for e in evs)
+            n = max(e['lap'] for e in evs) - first + 1
+            extra = (n - 1) * span
+            tracks = self.song['tracks']
+            if extra:
+                for tr in tracks:
+                    for e in tr['events']:
+                        if e['tick'] >= hi:
+                            e['tick'] += extra
+                    loop_evs = [e for e in tr['events'] if lo <= e['tick'] < hi]
+                    for k in range(1, n):
+                        for e in loop_evs:
+                            ne = copy.deepcopy(e); ne['tick'] = e['tick'] + k * span
+                            tr['events'].append(ne)
+                    tr['events'].sort(key=lambda e: e['tick'])
+            res = self.song['resolution']
+            ct = self.song['cur_track']
+            tps = ticks_per_step(res)
+            for e in evs:
+                tick = lo + (e['lap'] - first) * span + (e['tick'] - lo) % span
+                ev = _new_note(tick, res, e['note'], e['vel'])
+                ln = e['len']
+                if ln is not None and ln <= 0:
+                    ln += span
+                ev['len_ticks'] = max(1, ln) if ln is not None else tps
+                self._apply_track_routing_to_note(ev, ct)
+                self._insert_event(ev, advance=False)
+            sel['tick_end'] = hi + extra
+            self._retro_buf.clear()
+            self.dirty = True
+            bars = (hi + extra - lo) // max(1, self._bar_ticks())
+            self._flash_label = f"T{ct+1} ● RETRO {n} VUELTAS → {bars} COMPASES"
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 2.5, False
+
     def toggle_record(self):
         with self._lock:
             self.recording = not self.recording
@@ -1424,6 +1478,7 @@ class Sequencer:
             self._held_notes.clear()
             self._rec_live.clear()
             self._retro_buf.clear()
+            self._lap = 0
         threading.Thread(target=self._play_loop, daemon=True).start()
 
     def toggle_play(self):
@@ -1894,6 +1949,7 @@ class Sequencer:
         self._play_start_tick = sel['tick_start']
         self._play_start_time = wrap_t
         self._last_emit_tick = [sel['tick_start'] - 1 for _ in self.song['tracks']]
+        self._lap += 1
         return self._tick_at(now)
 
     def _audible(self, tracks):
@@ -3082,7 +3138,7 @@ _MUTATING_CMDS = {'insert_note','insert_cc','insert_prog','insert_bank',
                    'copy_range','loop_range','erase_range','transform',
                    'set_routing','set_routing_both','set_track_type','set_track_port',
                    'toggle_mute','toggle_solo','goto_bar','set_bpm',
-                   'new','retro_capture','toggle_triplet','toggle_dotted','set_res',
+                   'new','retro_capture','retro_capture_laps','toggle_triplet','toggle_dotted','set_res',
                    'res'}
 # Los que no destruyen el song (selección, navegación, etc.) no pushean undo
 _UNDO_CMDS = _MUTATING_CMDS - {'copy','edit'}
@@ -3213,6 +3269,8 @@ def _api_cmd():
         _seq.clear_field()
     elif cmd == 'cycle_ev_filter':
         _seq.cycle_ev_filter()
+    elif cmd == 'retro_capture_laps':
+        _seq.retro_capture_laps()
     elif cmd == 'retro_capture':
         _seq.retro_capture()
     elif cmd == 'toggle_record':
@@ -4548,6 +4606,7 @@ document.addEventListener('keydown', e=>{
   }
   else if(e.key===' '){ cmd({cmd:'play'}); e.preventDefault(); }
   else if(e.key==='0'){ cmd({cmd:'rewind'}); e.preventDefault(); }
+  else if(e.code==='KeyR' && e.altKey && e.shiftKey){ cmd({cmd:'retro_capture_laps'}); e.preventDefault(); }
   else if(e.key==='R'){ cmd({cmd:'retro_capture'}); e.preventDefault(); }
   else if(e.key==='r'){ cmd({cmd:'toggle_record'}); e.preventDefault(); }
   // F1-F8 → set resolución directa (1, 2, 4, 8, 16, 32, 64, 128)
