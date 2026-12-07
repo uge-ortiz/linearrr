@@ -294,6 +294,9 @@ class Sequencer:
         }
         self.running = False
         self.recording = False
+        self._known = [{'program': None, 'bank': None} for _ in range(8)]  # último PC/banco conocido por pista
+        self._flash_dur = 1.5
+        self._flash_warn = False
         self.ev_filter = 'all'  # vista de lista: all | note | cc
         self._retro_buf = []   # [{'note','vel','tick','t','len'}] tocado en play sin REC
         self._retro_stop_t = None
@@ -348,6 +351,7 @@ class Sequencer:
     def save_to(self, path):
         """Guarda el tema en path y lo convierte en el archivo actual."""
         with self._lock:
+            self._known_to_recall()
             try:
                 with open(path, 'w') as f:
                     json.dump(self.song, f, indent=2)
@@ -359,7 +363,23 @@ class Sequencer:
             self._last_saved_ts = time.time()
         self._remember_last_song(path)
         print(f"[SAVE] {path}")
+        self._warn_missing_programs()
         return True
+
+    def _warn_missing_programs(self):
+        """Como rrresponseq: avisa de pistas MIDI con notas pero sin programa que recordar."""
+        with self._lock:
+            miss = [str(i + 1) for i, t in enumerate(self.song['tracks'])
+                    if t.get('type', 'midi') == 'midi' and t.get('events')
+                    and not t.get('recall_on')]
+            if miss:
+                self._flash_label = f"GUARDADO — SIN PROGRAMA EN: {','.join(miss)}"
+                dur, warn = 4.0, True
+            else:
+                self._flash_label = "GUARDADO"
+                dur, warn = 1.5, False
+            self._flash_ts = time.time()
+            self._flash_dur, self._flash_warn = dur, warn
 
     def save(self):
         """Cmd+S: al archivo actual, o pregunta dónde si es un tema nuevo."""
@@ -670,6 +690,15 @@ class Sequencer:
 
     def _on_keyboard(self, event, _):
         msg = event[0]
+        if msg and len(msg) >= 2 and (msg[0] & 0xF0) == 0xC0:
+            with self._lock:
+                self._mark_known(msg[0] & 0x0F, msg[1])
+            return
+        if msg and len(msg) >= 3 and (msg[0] & 0xF0) == 0xB0:
+            bcc = getattr(config, 'BANK_SELECT_CC', 0)
+            if msg[1] == (32 if bcc in (32, 'both') else 0):
+                with self._lock:
+                    self._mark_known(msg[0] & 0x0F, bank=msg[2])
         if not msg or len(msg) < 3:
             return
         status = msg[0] & 0xF0
@@ -907,7 +936,7 @@ class Sequencer:
                 return
             t['current_program'] = new_idx
             self._flash_label = f"SMP {new_idx+1}/{len(samples)}  {samples[new_idx]}"
-            self._flash_ts = time.time()
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
         sdir = t.get('sample_dir', '')
         path = os.path.join(sdir, samples[new_idx])
         self._sampler.play(path, note=60, vel=100)
@@ -940,7 +969,7 @@ class Sequencer:
                     e['program'] = idx
                     self.dirty = True
                 self._flash_label = f"SMP {idx+1}/{len(samples)}  {samples[idx]}"
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 sdir = t.get('sample_dir', '')
                 path = os.path.join(sdir, samples[idx])
                 self._sampler.play(path,
@@ -952,7 +981,7 @@ class Sequencer:
                 v = max(0, min(127, int(val)))
                 t['current_program'] = v
                 self._flash_label = f"PROG {v}"
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 # Preview: enviar PC al synth
                 ch = t['channel']
                 port = t['port']
@@ -960,6 +989,7 @@ class Sequencer:
                 if out:
                     try: out.send_message([0xC0|ch, v])
                     except: pass
+                    self._mark_known(ch, v, port=port)
 
     def set_track_current_bank(self, val):
         """Setea current_bank de la pista (0-127). Envía Bank MSB inmediato."""
@@ -968,7 +998,7 @@ class Sequencer:
             v = max(0, min(127, int(val)))
             t['current_bank'] = v
             self._flash_label = f"BANK {v}"
-            self._flash_ts = time.time()
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
             if t.get('type', 'midi') == 'midi':
                 ch = t['channel']
                 port = t['port']
@@ -979,6 +1009,30 @@ class Sequencer:
                         self._send_bank(out, ch, v)
                         out.send_message([0xC0|ch, int(t.get('current_program') or 0)])
                     except: pass
+                    self._mark_known(ch, int(t.get('current_program') or 0), v, port)
+
+    def _mark_known(self, ch, program=None, bank=None, port=None):
+        """Apunta el programa/banco vigente en las pistas MIDI de ese canal (y puerto)."""
+        for i, t in enumerate(self.song['tracks']):
+            if t.get('type', 'midi') != 'midi' or t['channel'] != ch:
+                continue
+            if port is not None and t['port'] != port:
+                continue
+            if program is not None:
+                self._known[i]['program'] = int(program)
+            if bank is not None:
+                self._known[i]['bank'] = int(bank)
+
+    def _known_to_recall(self):
+        """Al guardar: lo último conocido pasa a ser el RECALL de cada pista."""
+        for i, t in enumerate(self.song['tracks']):
+            k = self._known[i]
+            if t.get('type', 'midi') != 'midi' or k['program'] is None:
+                continue
+            t['recall_on'] = True
+            t['recall_prog'] = k['program']
+            if k['bank'] is not None:
+                t['recall_bank'] = k['bank']
 
     def send_recall(self, ti=None):
         """Manda banco+programa fijados (RECALL) a las pistas MIDI que lo tengan."""
@@ -1007,9 +1061,12 @@ class Sequencer:
                 rt['program'] = prog
                 if bank is not None:
                     rt['bank'] = int(bank)
+                self._known[i]['program'] = prog
+                if bank is not None:
+                    self._known[i]['bank'] = int(bank)
             if ti is None:
                 self._flash_label = f"RECALL {sent} PISTAS" if sent else "RECALL: NINGUNA PISTA"
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
         return sent
 
     def set_track_type(self, track_type, sample_dir=None, recall=None):
@@ -1253,7 +1310,7 @@ class Sequencer:
             self.ev_filter = self.EV_FILTERS[(i + 1) % len(self.EV_FILTERS)]
             self._flash_label = {'all': 'VER: TODO', 'note': 'VER: NOTAS',
                                  'cc': 'VER: CC'}[self.ev_filter]
-            self._flash_ts = time.time()
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
             evs = self.song['tracks'][self.song['cur_track']]['events']
             tps = ticks_per_step(self.song['resolution'])
             loc_step = self.song['locator_tick'] // tps
@@ -1296,7 +1353,7 @@ class Sequencer:
             evs, wrap = self._retro_window()
             if not evs:
                 self._flash_label = "RETRO: NADA QUE CAPTURAR"
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 return
             res = self.song['resolution']
             ct = self.song['cur_track']
@@ -1319,7 +1376,7 @@ class Sequencer:
             self._retro_buf.clear()
             self.dirty = True
             self._flash_label = f"T{ct+1} ● RETRO {len(evs)} NOTAS"
-            self._flash_ts = time.time()
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
 
     def toggle_record(self):
         with self._lock:
@@ -1924,6 +1981,7 @@ class Sequencer:
                 rt['program'] = new_prog
                 try: out.send_message([0xC0|ch, new_prog])
                 except: pass
+                self._mark_known(ch, new_prog, rt.get('bank') if bank_changed else None, port)
         t = ev.get('type', 'note')
         if t == 'note':
             note, vel = ev['note'], ev['vel']
@@ -1961,11 +2019,13 @@ class Sequencer:
                 out.send_message([0xC0 | ch, ev['program']])
             except Exception:
                 pass
+            self._mark_known(ch, ev['program'], port=port)
         elif t == 'bank':
             try:
                 self._send_bank(out, ch, ev['msb'])
             except Exception:
                 pass
+            self._mark_known(ch, bank=ev['msb'], port=port)
 
     def _note_off(self, out, ch, note):
         try:
@@ -2592,7 +2652,7 @@ class Sequencer:
                 idx = self.song.get('cur_event', -1)
             if not (0 <= idx < len(evs)) or evs[idx].get('type') != 'note':
                 self._flash_label = 'SIN NOTA EN EL CURSOR'
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 return
             ev = evs[idx]
             if key in ('program', 'bank'):
@@ -2601,7 +2661,7 @@ class Sequencer:
                 ev[key] = value
                 self._flash_label = (f"{key.upper()} {value}" if value is not None
                                       else f"{key.upper()} —")
-                self._flash_ts = time.time()
+                self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
             self.dirty = True
 
     def _send_bank(self, out, ch, value):
@@ -2760,7 +2820,8 @@ class Sequencer:
                 'ev_program': (self._selected_event() or {}).get('program'),
                 'ev_bank': (self._selected_event() or {}).get('bank'),
                 'ev_filter': self.ev_filter,
-                'flash': self._flash_label if (time.time() - self._flash_ts) < 1.5 else '',
+                'flash': self._flash_label if (time.time() - self._flash_ts) < self._flash_dur else '',
+                'flash_warn': self._flash_warn,
                 'modal_capture_armed': self._modal_capture_armed,
                 'modal_captured_note': self._modal_captured_note,
                 'modal_captured_ts': self._modal_captured_ts,
@@ -3380,6 +3441,7 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
   opacity:0;transition:opacity .15s;pointer-events:none;z-index:65;
   font-family:'Disket Mono',monospace}
 #flash.on{opacity:1}
+#flash.warn{color:#FF6B4A;border-color:#FF6B4A}
 
 /* ── Toast notification (SAVED flash) ── */
 #toast{position:absolute;top:24px;left:50%;transform:translateX(-50%) translateY(-20px);
@@ -3876,6 +3938,7 @@ function applyState(s){
   renderTabs(s.cur_track, s.tracks_info);
   // Mini-flash (sample/PC/Bank)
   const f = document.getElementById('flash');
+  f.classList.toggle('warn', !!s.flash_warn);
   if(s.flash){ f.textContent = s.flash; f.classList.add('on'); }
   else { f.classList.remove('on'); }
   renderOverview(s.overview);
