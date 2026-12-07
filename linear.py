@@ -4569,8 +4569,8 @@ document.addEventListener('keydown', e=>{
     else cmd({cmd:'clear_sel'});
     e.preventDefault();
   }
-  else if(e.key==='ArrowLeft')    { cmd({cmd:'nav_field', dir:'prev'}); e.preventDefault(); }
-  else if(e.key==='ArrowRight')   { cmd({cmd:'nav_field', dir:'next'}); e.preventDefault(); }
+  else if(e.key==='ArrowLeft')    { cmd(e.altKey ? {cmd:'nav_event_in_step', dir:'prev'} : {cmd:'nav_field', dir:'prev'}); e.preventDefault(); }
+  else if(e.key==='ArrowRight')   { cmd(e.altKey ? {cmd:'nav_event_in_step', dir:'next'} : {cmd:'nav_field', dir:'next'}); e.preventDefault(); }
   else if(e.key==='Tab'){
     cmd({cmd:'nav_field', dir: e.shiftKey?'prev':'next'});
     e.preventDefault();
