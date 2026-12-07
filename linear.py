@@ -385,6 +385,8 @@ class Sequencer:
         self.song_path = path
         self._remember_last_song(path)
         print(f"[LOAD] {path}")
+        if self._outs:
+            self.send_recall()
         return True
 
     def _remember_last_song(self, path):
@@ -504,6 +506,7 @@ class Sequencer:
         # nanoKONTROL
         self._nk_in = self._open_input(config.NK_IN_PORT, self._on_nano, 'NANO')
         self._open_extra_inputs()
+        self.send_recall()
 
     # Entradas que nunca se escuchan como música: controladores de la app y buses virtuales
     EXTRA_IN_SKIP = ('IAC', 'DAW')
@@ -977,7 +980,39 @@ class Sequencer:
                         out.send_message([0xC0|ch, int(t.get('current_program') or 0)])
                     except: pass
 
-    def set_track_type(self, track_type, sample_dir=None):
+    def send_recall(self, ti=None):
+        """Manda banco+programa fijados (RECALL) a las pistas MIDI que lo tengan."""
+        sent = 0
+        with self._lock:
+            idxs = range(len(self.song['tracks'])) if ti is None else [ti]
+            for i in idxs:
+                t = self.song['tracks'][i]
+                if t.get('type', 'midi') != 'midi' or not t.get('recall_on'):
+                    continue
+                port = t['port']
+                out = self._outs[port] if port < len(self._outs) else None
+                if not out:
+                    continue
+                ch = t['channel']
+                prog = int(t.get('recall_prog') or 0)
+                bank = t.get('recall_bank')
+                try:
+                    if bank is not None:
+                        self._send_bank(out, ch, int(bank))
+                    out.send_message([0xC0 | ch, prog])
+                    sent += 1
+                except Exception:
+                    pass
+                rt = self._track_routing[i]
+                rt['program'] = prog
+                if bank is not None:
+                    rt['bank'] = int(bank)
+            if ti is None:
+                self._flash_label = f"RECALL {sent} PISTAS" if sent else "RECALL: NINGUNA PISTA"
+                self._flash_ts = time.time()
+        return sent
+
+    def set_track_type(self, track_type, sample_dir=None, recall=None):
         """Cambia tipo de pista. Si sampler + sample_dir → escanea samples."""
         with self._lock:
             t = self.song['tracks'][self.song['cur_track']]
@@ -989,7 +1024,14 @@ class Sequencer:
                 t['samples'] = self._scan_samples(t['sample_dir'])
             else:
                 t['samples'] = []
+            if recall is not None:
+                on, prog, bank = recall
+                t['recall_on'] = bool(on)
+                t['recall_prog'] = max(0, min(127, int(prog)))
+                t['recall_bank'] = max(0, min(127, int(bank)))
             self.dirty = True
+        if recall is not None and recall[0]:
+            self.send_recall(self.song['cur_track'])
 
     def _scan_samples(self, dir_path):
         """Lista archivos .wav/.aif/.aiff/.flac. Filtra ocultos y AppleDouble."""
@@ -2709,6 +2751,9 @@ class Sequencer:
                 'track_mute': self.song['tracks'][ct]['mute'],
                 'track_port': self.song['tracks'][ct]['port'],
                 'track_type': self.song['tracks'][ct].get('type', 'midi'),
+                'track_recall': [bool(self.song['tracks'][ct].get('recall_on')),
+                                 self.song['tracks'][ct].get('recall_prog'),
+                                 self.song['tracks'][ct].get('recall_bank')],
                 'track_sample_dir': self.song['tracks'][ct].get('sample_dir', ''),
                 'track_samples': self.song['tracks'][ct].get('samples', []),
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
@@ -2946,8 +2991,14 @@ def _api_cmd():
     elif cmd == 'toggle_solo':
         _seq.toggle_solo()
     elif cmd == 'set_track_type':
+        rc = None
+        if 'recall' in data:
+            rc = (str(data['recall']).lower() == 'on',
+                  data.get('recall_prog', 0), data.get('recall_bank', 0))
         _seq.set_track_type(data.get('type', 'midi'),
-                             sample_dir=data.get('sample_dir'))
+                             sample_dir=data.get('sample_dir'), recall=rc)
+    elif cmd == 'send_recall':
+        _seq.send_recall()
     elif cmd == 'next_sample':
         _seq.next_sample(int(data.get('delta', 1)))
     elif cmd == 'nav_field':
@@ -3912,10 +3963,16 @@ function openModal(name){
     const isSampler = _state && _state.track_type === 'sampler';
     const dir = _state && _state.track_sample_dir || '';
     const samples = _state && _state.track_samples || [];
+    const rc = (_state && _state.track_recall) || [false, null, null];
+    const rcProg = rc[1] ?? (_state && _state.track_current_program) ?? 0;
+    const rcBank = rc[2] ?? 0;
     _modal = {cmd:'set_track_type', title:'TRACK '+(curTrack())+' TYPE', cur:0, fields:[
       {key:'type', label:'TYPE', value: isSampler?1:0, bool:true, labels:['MIDI','SAMPLER']},
       {key:'sample_dir', label:'SAMPLE DIR', value: dir, string:true, picker:'dir'},
       {key:'_info', label:'SAMPLES', value: samples.length, readonly:true},
+      {key:'recall', label:'RECALL (MIDI)', value: rc[0]?1:0, bool:true, labels:['OFF','ON']},
+      {key:'recall_prog', label:'RECALL PROG', value: rcProg, min:0, max:127},
+      {key:'recall_bank', label:'RECALL BANK', value: rcBank, min:0, max:127},
     ]};
   } else if(name === 'transform'){
     const b = curBar();
@@ -4313,6 +4370,7 @@ document.addEventListener('keydown', e=>{
   else if(e.code==='KeyO'){ _barMode='O'; _barBuf=''; showBar(); console.log('[BAR] O'); e.preventDefault(); }
   else if(e.code==='KeyK'){ cmd({cmd:'insert_cc'}); e.preventDefault(); }
   else if(e.code==='KeyF'){ cmd({cmd:'cycle_ev_filter'}); e.preventDefault(); }
+  else if(e.code==='KeyU'){ cmd({cmd:'send_recall'}); e.preventDefault(); }
   else if(e.key==='i' || e.key==='I'){ _barMode='I'; _barBuf=''; showBar(); e.preventDefault(); }
   else if(e.code==='KeyT'){ cmd({cmd:'toggle_triplet'}); e.preventDefault(); }
   else if(e.code==='Period'){ cmd({cmd:'toggle_dotted'}); e.preventDefault(); }
