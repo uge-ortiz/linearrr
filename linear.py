@@ -2748,6 +2748,7 @@ class Sequencer:
         return {
             'total_steps': steps_total,
             'steps_per_bar': spb,
+            'steps_per_beat': max(1, spb // max(1, self.song['time_sig'][0])),
             'start_step': start_step,
             'tracks': tracks,
             'cur_track': self.song['cur_track'],
@@ -3686,14 +3687,25 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
   background:rgba(58,192,224,0.05);pointer-events:none;display:none}
 #ov-loc{position:absolute;top:0;bottom:0;width:1px;background:#FFD13A;
   box-shadow:0 0 6px rgba(255,209,58,0.8);pointer-events:none}
+#ov-ruler{position:absolute;left:38px;right:38px;top:198px;height:14px;
+  font-size:10px;letter-spacing:1px;color:#55656E;pointer-events:none}
+#ov-ruler span{position:absolute;top:0;transform:translateX(-1px);white-space:nowrap}
+#ov-ruler span.sel{color:#3AC0E0}
+#ov-ruler span.loc{color:#FFD13A}
+.sel-badge{font-size:11px;color:#3AC0E0;letter-spacing:2px;margin-left:14px;vertical-align:middle}
 #ov-label{position:absolute;left:32px;top:196px;font-size:11px;color:#3AC0E0;
   letter-spacing:2px;display:none}
-#ov-label.on{display:block}
+#ov-label.on{display:none}
 
 /* ── Macro view (8 columnas verticales) ── */
 #macro{position:absolute;left:32px;top:320px;right:32px;bottom:56px;
   display:none;background:#0a0a0a;border:1px solid #2a2a2a;border-radius:4px;
-  padding:24px 12px 12px;overflow:hidden}
+  padding:24px 12px 12px 64px;overflow:hidden}
+#mc-ruler{position:absolute;left:0;top:0;bottom:0;width:58px;pointer-events:none}
+#mc-ruler span{position:absolute;right:6px;transform:translateY(-50%);
+  font-size:10px;color:#55656E;letter-spacing:1px}
+#mc-ruler span.bar{font-size:13px;color:#B8C4CA}
+#mc-ruler span.loc{color:#FFD13A}
 body.view-macro #evlist{display:none}
 body.view-macro #macro{display:block}
 body.view-macro #trk-hdr,
@@ -3714,10 +3726,10 @@ body.view-macro #trk-tabs{display:none}
 .mc-cell.in-sel{background:#1a3a4a}
 .mc-cell.in-sel.has{background:#5BD075;
   box-shadow:0 0 6px rgba(91,208,117,0.65)}
-#mc-loc{position:absolute;left:6px;right:6px;height:2px;background:#FFD13A;
+#mc-loc{position:absolute;left:58px;right:6px;height:2px;background:#FFD13A;
   box-shadow:0 0 8px rgba(255,209,58,0.95);pointer-events:none;z-index:3;
   border-radius:1px}
-#mc-sel{position:absolute;left:6px;right:6px;
+#mc-sel{position:absolute;left:58px;right:6px;
   border:2px solid #3AC0E0;background:rgba(58,192,224,0.08);
   pointer-events:none;display:none;z-index:1;border-radius:3px;
   box-shadow:0 0 8px rgba(58,192,224,0.3)}
@@ -3758,6 +3770,7 @@ body.view-macro #trk-tabs{display:none}
   <div id="ribbon"></div>
 
   <div id="ov-label">SELECTION</div>
+  <div id="ov-ruler"></div>
   <div id="overview">
     <div id="ov-loc"></div>
     <div id="ov-sel"></div>
@@ -3777,6 +3790,7 @@ body.view-macro #trk-tabs{display:none}
   </div>
   <div id="evlist"></div>
   <div id="macro">
+    <div id="mc-ruler"></div>
     <div id="mc-grid"></div>
     <div id="mc-loc"></div>
     <div id="mc-sel"></div>
@@ -3950,7 +3964,7 @@ function renderMacro(m){
       col.appendChild(lbl);
       for(let i=0; i<total; i++){
         const c = document.createElement('div');
-        c.className = 'mc-cell'+(i%spb===0?' bar':'');
+        c.className = 'mc-cell';
         col.appendChild(c);
       }
       grid.appendChild(col);
@@ -3967,7 +3981,7 @@ function renderMacro(m){
       const c = cells[i];
       const has = hasSet.has(i);
       const inSel = m.sel_range && i >= m.sel_range[0] && i < m.sel_range[1];
-      c.className = 'mc-cell'+(i%spb===0?' bar':'')+(has?' has':'')+(inSel?' in-sel':'');
+      c.className = 'mc-cell'+((m.start_step+i)%spb===0?' bar':'')+(has?' has':'')+(inSel?' in-sel':'');
     }
   }
   // Locator y selección: líneas horizontales cruzando todas las columnas
@@ -3975,16 +3989,57 @@ function renderMacro(m){
   const gh = grid.clientHeight - 12; // padding inner cell
   const stepH = gh / total;
   const baseTop = 32 + 6; // padding-top del #macro + padding columna
+  const cells0 = cols[0].querySelectorAll('.mc-cell');
+  const y0 = grid.offsetTop + cols[0].offsetTop;
+  const rowY = i => {
+    if(i < cells0.length) return y0 + cells0[i].offsetTop;
+    const last = cells0[cells0.length-1];
+    return y0 + last.offsetTop + last.offsetHeight;
+  };
   const loc = document.getElementById('mc-loc');
-  loc.style.top = (baseTop + m.loc_step * stepH) + 'px';
+  loc.style.top = rowY(m.loc_step) + 'px';
+  renderMacroRuler(m, rowY, stepH);
   const sel = document.getElementById('mc-sel');
   if(m.sel_range){
     sel.style.display='block';
-    sel.style.top    = (baseTop + m.sel_range[0] * stepH) + 'px';
-    sel.style.height = ((m.sel_range[1] - m.sel_range[0]) * stepH) + 'px';
+    sel.style.top    = rowY(m.sel_range[0]) + 'px';
+    sel.style.height = (rowY(m.sel_range[1]) - rowY(m.sel_range[0])) + 'px';
   } else {
     sel.style.display='none';
   }
+}
+
+function renderMacroRuler(m, rowY, stepH){
+  const r = document.getElementById('mc-ruler');
+  const spb = m.steps_per_bar, spq = m.steps_per_beat || spb;
+  const beats = stepH * spq >= 12;
+  let h = '';
+  for(let i=0; i<m.total_steps; i++){
+    const a = m.start_step + i;
+    const isBar = a % spb === 0;
+    if(!isBar && !(beats && a % spq === 0)) continue;
+    const bar = Math.floor(a/spb) + 1;
+    const txt = isBar ? String(bar) : bar + '.' + (Math.floor((a%spb)/spq) + 1);
+    const isLoc = m.loc_step >= i && m.loc_step < i + (isBar && !beats ? spb : spq);
+    h += '<span class="'+(isBar?'bar':'')+(isLoc?' loc':'')+'" style="top:'+
+         (rowY(i)+1)+'px">'+txt+'</span>';
+  }
+  r.innerHTML = h;
+}
+
+function renderOvRuler(ov, stepW){
+  const r = document.getElementById('ov-ruler');
+  let k = 1;
+  while(stepW * k < 26) k *= 2;
+  let h = '';
+  for(let i=0; i<ov.total_steps; i++){
+    const isLoc = i === ov.loc_step;
+    if(i % k !== 0 && !isLoc) continue;
+    if(!isLoc && Math.abs(i - ov.loc_step) * stepW < 22) continue;
+    const inSel = ov.sel_range && i >= ov.sel_range[0] && i < ov.sel_range[1];
+    h += '<span class="'+(isLoc?'loc':(inSel?'sel':''))+'" style="left:'+(i*stepW)+'px">'+(i+1)+'</span>';
+  }
+  r.innerHTML = h;
 }
 
 function renderOverview(ov){
@@ -4026,6 +4081,7 @@ function renderOverview(ov){
   const stepW = cw / total;
   const loc = document.getElementById('ov-loc');
   loc.style.left = (6 + ov.loc_step * stepW) + 'px';
+  renderOvRuler(ov, stepW);
   // Selección
   const sel = document.getElementById('ov-sel');
   const lbl = document.getElementById('ov-label');
@@ -4131,6 +4187,14 @@ function applyState(s){
   vb.className = 'vbadge' + (vf !== 'all' ? ' on' : '');
   vb.textContent = {all:'ALL', note:'NOTE', cc:'CC'}[vf];
   th.appendChild(vb);
+  const ovs = s.overview && s.overview.sel_range;
+  if(ovs){
+    const sb = document.createElement('span');
+    sb.className = 'sel-badge';
+    const a = ovs[0]+1, b = Math.max(ovs[0]+1, ovs[1]);
+    sb.textContent = 'SEL ' + (a===b ? 'BAR '+a : a+'–'+b);
+    th.appendChild(sb);
+  }
   renderTabs(s.cur_track, s.tracks_info);
   // Mini-flash (sample/PC/Bank)
   const f = document.getElementById('flash');
