@@ -2515,17 +2515,45 @@ class Sequencer:
         # Tipo por defecto si no hay evento: NOTE (default insert)
         t = ev['type'] if ev else 'note'
         fields = RIBBON_FIELDS.get(t, RIBBON_FIELDS['note'])
+        inh = self._inherited_routing() if t == 'note' else {}
         slots = []
         for lbl, key in fields:
             if not lbl:  # slot vacío
                 slots.append({'label':'', 'value':'', 'disabled':True})
                 continue
-            if ev is None:
+            own = ev.get(key) if ev else None
+            if own is None and inh.get(key) is not None:
+                slots.append({'label':lbl, 'value':str(inh[key]),
+                              'disabled': ev is None, 'inherited':True})
+            elif ev is None:
                 slots.append({'label':lbl, 'value':'—', 'disabled':True})
             else:
-                disp = self._fmt_ribbon_val(t, key, ev.get(key))
+                disp = self._fmt_ribbon_val(t, key, own)
                 slots.append({'label':lbl, 'value':disp, 'disabled':False})
         return slots
+
+    def _inherited_routing(self):
+        """Programa/banco que sonará en el locator: última nota anterior que lo fija;
+        si ninguna, el RECALL de la pista (solo pistas MIDI)."""
+        t = self.song['tracks'][self.song['cur_track']]
+        if t.get('type', 'midi') != 'midi':
+            return {}
+        loc = self.song['locator_tick']
+        out = {'program': None, 'bank': None}
+        for e in t['events']:
+            if e['tick'] >= loc:
+                break
+            if e.get('type') != 'note':
+                continue
+            for k in ('program', 'bank'):
+                if e.get(k) is not None:
+                    out[k] = e[k]
+        if t.get('recall_on'):
+            if out['program'] is None:
+                out['program'] = t.get('recall_prog')
+            if out['bank'] is None:
+                out['bank'] = t.get('recall_bank')
+        return out
 
     # Ventana fija visible: locator en fila ROWS_BEFORE
     ROWS_TOTAL = 18
@@ -3265,6 +3293,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
   text-decoration:underline;text-decoration-color:#FFB73A;
   text-underline-offset:4px;text-decoration-thickness:1px}
 .rb-cell.disabled .rb-n{color:#3A4A53}
+.rb-cell.inherited .rb-v{color:#55656E}
+.rb-cell.inherited.disabled .rb-n{color:#55656E}
 
 /* ── Track header (compacto) ── */
 #trk-hdr{position:absolute;left:32px;top:278px;font-size:22px;line-height:28px;
@@ -3653,7 +3683,7 @@ function renderRibbon(slots, curField){
   c.innerHTML='';
   slots.forEach((s,i)=>{
     const el=document.createElement('div');
-    el.className='rb-cell'+(i===curField?' sel':'')+(s.disabled?' disabled':'');
+    el.className='rb-cell'+(i===curField?' sel':'')+(s.disabled?' disabled':'')+(s.inherited?' inherited':'');
     el.innerHTML='<div class="rb-v">'+s.value+'</div><div class="rb-n">'+s.label+'</div>';
     if(!s.disabled){
       el.style.cursor='pointer';
