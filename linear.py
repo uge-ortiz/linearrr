@@ -1413,6 +1413,7 @@ class Sequencer:
             lo, hi = sel['tick_start'], sel['tick_end']
             span = hi - lo
             evs = list(self._retro_buf)
+            print(f"[RETRO LAPS] buf={len(evs)} laps={sorted(set(e.get('lap') for e in evs))} sel={lo}-{hi}")
             first = min(e['lap'] for e in evs)
             n = max(e['lap'] for e in evs) - first + 1
             extra = (n - 1) * span
@@ -1488,6 +1489,8 @@ class Sequencer:
             self.play()
 
     def stop(self):
+        import traceback
+        print("[STOP] desde: " + " <- ".join(f"{f.name}:{f.lineno}" for f in traceback.extract_stack()[-4:-1]))
         with self._lock:
             if self.running and self._held_notes:
                 now = self._now_tick()
@@ -1993,6 +1996,14 @@ class Sequencer:
             time.sleep(0)
 
     def _play_loop(self):
+        try:
+            self._play_loop_inner()
+        except Exception:
+            import traceback
+            print("[PLAY] EXCEPTION:\n" + traceback.format_exc())
+            self.running = False
+
+    def _play_loop_inner(self):
         gen = self._play_gen
         self._sched = []
         last_poke = 0.0
@@ -3148,6 +3159,8 @@ _UNDO_CMDS = _MUTATING_CMDS - {'copy','edit'}
 def _api_cmd():
     data = request.get_json(force=True, silent=True) or {}
     cmd = data.get('cmd')
+    if cmd not in ('select_event',):
+        print(f"[CMD] {cmd} running={_seq.running} loop={_seq.loop_on} rec={_seq.recording}")
     if cmd in _UNDO_CMDS:
         _seq.push_undo()
     if cmd == 'select_track':
