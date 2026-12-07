@@ -297,6 +297,7 @@ class Sequencer:
         self._known = [{'program': None, 'bank': None} for _ in range(8)]  # último PC/banco conocido por pista
         self._flash_dur = 1.5
         self._flash_warn = False
+        self._on_count = {}   # (id(out), ch, note) → notas sonando: el off solo sale con la última
         self.ev_filter = 'all'  # vista de lista: all | note | cc
         self._retro_buf = []   # [{'note','vel','tick','t','len'}] tocado en play sin REC
         self._retro_stop_t = None
@@ -783,14 +784,8 @@ class Sequencer:
             if self.running:
                 held = self._held_notes.pop((ch, note), None)
                 if held:
-                    tps = self._ticks_per_sec()
-                    elapsed = time.perf_counter() - self._play_start_time
-                    cur_tick = self._play_start_tick + int(elapsed * tps)
-                    dur_ticks = max(1, cur_tick - held['tick_on'])
                     with self._lock:
-                        ev = held['ev']
-                        ev['len_ticks'] = dur_ticks
-                        self._rec_live.discard(id(ev))
+                        self._finish_held(held, self._now_tick())
                     _poke()
             else:
                 # Step input: soltar tecla
@@ -1325,6 +1320,17 @@ class Sequencer:
         tps = self._ticks_per_sec()
         return self._play_start_tick + int((time.perf_counter() - self._play_start_time) * tps)
 
+    def _finish_held(self, held, cur_tick):
+        """Cierra una nota grabada en tiempo real. Si se soltó tras volver
+        al inicio del loop, la duración cuenta la vuelta."""
+        dur = cur_tick - held['tick_on']
+        sel = self.song['sel']
+        if dur <= 0 and self.loop_on and sel:
+            dur = (sel['tick_end'] - held['tick_on']) + (cur_tick - sel['tick_start'])
+        ev = held['ev']
+        ev['len_ticks'] = max(1, dur)
+        self._rec_live.discard(id(ev))
+
     def _retro_note(self, note, vel, is_on):
         tick = self._now_tick()
         if is_on:
@@ -1419,6 +1425,11 @@ class Sequencer:
 
     def stop(self):
         with self._lock:
+            if self.running and self._held_notes:
+                now = self._now_tick()
+                for held in self._held_notes.values():
+                    self._finish_held(held, now)
+                self._held_notes.clear()
             self.running = False
             self._retro_stop_t = time.perf_counter()
         # All notes off en todos los canales y outs
@@ -1938,6 +1949,7 @@ class Sequencer:
             self._wait_until(self._next_event_time(audible, cur_tick),
                              last_poke + self.POKE_SEC)
         self._flush_sched()
+        self._on_count.clear()
 
     def _track_vol(self, track, ev):
         """Volumen vigente: el del evento si lo trae, si no el último fijado."""
@@ -2004,8 +2016,7 @@ class Sequencer:
             for r in range(ratchet):
                 t_on = t0 + r * hit_interval
                 if r == 0:
-                    try: out.send_message([0x90 | ch, note, vel])
-                    except: return
+                    self._send_note_on(out, ch, note, vel)
                 else:
                     self._schedule(t_on, self._send_note_on, out, ch, note, vel)
                 self._schedule(t_on + hit_dur, self._note_off, out, ch, note)
@@ -2028,12 +2039,20 @@ class Sequencer:
             self._mark_known(ch, bank=ev['msb'], port=port)
 
     def _note_off(self, out, ch, note):
+        k = (id(out), ch, note)
+        n = self._on_count.get(k, 0) - 1
+        if n > 0:
+            self._on_count[k] = n   # otra nota igual sigue sonando: no cortarla
+            return
+        self._on_count.pop(k, None)
         try:
             out.send_message([0x80 | ch, note, 0])
         except Exception:
             pass
 
     def _send_note_on(self, out, ch, note, vel):
+        k = (id(out), ch, note)
+        self._on_count[k] = self._on_count.get(k, 0) + 1
         try:
             out.send_message([0x90 | ch, note, vel])
         except Exception:
