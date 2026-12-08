@@ -838,7 +838,8 @@ class Sequencer:
                     cur = max(0, min(len(samples)-1, track.get('current_program') or 0))
                     sdir = track.get('sample_dir', '')
                     path = os.path.join(sdir, samples[cur])
-                    self._sampler.play(path, note=msg[1], vel=msg[2])
+                    self._sampler.play(path, note=msg[1], vel=msg[2],
+                                       vol=self._live_vol(track))
             return
         # MIDI thru estándar
         port = track['port']
@@ -965,7 +966,26 @@ class Sequencer:
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
         sdir = t.get('sample_dir', '')
         path = os.path.join(sdir, samples[new_idx])
-        self._sampler.play(path, note=60, vel=100)
+        self._sampler.play(path, note=60, vel=100, vol=self._live_vol(t))
+
+    def _vol_at(self, track, tick):
+        """VOL vigente en tick (incluido): última nota con VOL fijado; si no, 127."""
+        v = 127
+        for e in track['events']:
+            if e['tick'] > tick:
+                break
+            if e.get('type') == 'note' and e.get('vol') is not None:
+                v = int(e['vol'])
+        return v
+
+    def _live_vol(self, track):
+        """VOL para tocar/previsualizar ahora: el que va sonando en play, si no el del locator."""
+        if self.running:
+            ti = self.song['tracks'].index(track)
+            rv = self._track_routing[ti].get('vol')
+            if rv is not None:
+                return int(rv)
+        return self._vol_at(track, self.song['locator_tick'])
 
     def _held_target_events(self):
         if self.running:
@@ -1001,8 +1021,9 @@ class Sequencer:
                 self._sampler.play(path,
                                     note=target['note'] if target else 60,
                                     vel=target['vel'] if target else 100,
-                                    vol=127 if target is None
-                                        else (self._track_vol(t, target) or 127))
+                                    vol=self._live_vol(t) if target is None
+                                        else (target.get('vol') if target.get('vol') is not None
+                                              else self._vol_at(t, target['tick'])))
             else:
                 v = max(0, min(127, int(val)))
                 t['current_program'] = v
@@ -1232,7 +1253,8 @@ class Sequencer:
             chord = [e for e in track['events']
                      if e.get('type') == 'note' and e['tick'] // tps == step_t]
             for cev in chord:
-                self._sampler_play_note(track, cev, vol=self._track_vol(track, cev))
+                self._sampler_play_note(track, cev, vol=(cev['vol'] if cev.get('vol') is not None
+                                                         else self._vol_at(track, cev['tick'])))
             return
         ch = track['channel']
         port = track['port']
