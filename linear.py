@@ -308,6 +308,7 @@ class Sequencer:
         self.song_path = None   # archivo del tema; None = sin título
         self.clipboard = None
         self._lock = threading.Lock()
+        self._ui_shift = False   # Shift mantenido en la ventana → faders PROG/BANK a toda la pista
         self._kb_in = None
         self._extra_ins = []   # resto de entradas MIDI → grabación/thru
         self._nk_in = None
@@ -900,10 +901,14 @@ class Sequencer:
         fbase = config.NK_FADER_BASE
         if cc == fbase:
             self.set_track_current_program(val)
+            if self._ui_shift:
+                self._apply_track_routing('program')
             _poke()
             return
         if cc == fbase + 1:
             self.set_track_current_bank(val)
+            if self._ui_shift:
+                self._apply_track_routing('bank')
             _poke()
             return
         # Faders 3-8 → fields 8-13 (fader 3 = PROG, fader 4 = BANK)
@@ -2893,6 +2898,46 @@ class Sequencer:
             self._audition_note = None
         self._note_off(out, ch, note)
 
+    def _apply_track_routing(self, key, value=None):
+        """Pone program/bank en todos los eventos de la pista actual que lo
+        llevan (notas con valor, eventos PROG/BANK) y en el recall.
+        value=None → usa el current_program/current_bank de la pista."""
+        with self._lock:
+            t = self.song['tracks'][self.song['cur_track']]
+            cur_key = 'current_program' if key == 'program' else 'current_bank'
+            v = t.get(cur_key) if value is None else int(value)
+            if v is None:
+                return
+            if t.get('type') == 'sampler' and key == 'program':
+                v = max(0, min(max(0, len(t.get('samples', [])) - 1), v))
+            else:
+                v = max(0, min(127, v))
+            ev_type, ev_field = ('prog', 'program') if key == 'program' else ('bank', 'msb')
+            n = 0
+            for ev in t['events']:
+                if ev.get('type') == 'note' and ev.get(key) is not None:
+                    ev[key] = v; n += 1
+                elif ev.get('type') == ev_type:
+                    ev[ev_field] = v; n += 1
+            if t.get('type', 'midi') == 'midi':
+                t['recall_' + ('prog' if key == 'program' else 'bank')] = v
+                t['recall_on'] = True
+            t[cur_key] = v
+            self._flash_label = f"{'PROG' if key == 'program' else 'BANK'} {v} · TODA LA PISTA ({n})"
+            self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 2.0, False
+            self.dirty = True
+
+    def set_track_routing_all(self, program, bank, prog_only=False):
+        """Modal PROGRAM/BANK con SCOPE=TRACK."""
+        midi = self.song['tracks'][self.song['cur_track']].get('type', 'midi') == 'midi'
+        if not prog_only:
+            if midi:
+                self.set_track_current_bank(bank)
+            self._apply_track_routing('bank', bank)
+        if midi:
+            self.set_track_current_program(program)
+        self._apply_track_routing('program', program)
+
     def set_routing_both(self, program, bank, prog_only=False):
         """Setea program (y opcionalmente bank) inline en el NOTE del cursor."""
         self.set_routing(-1, 'program', program)
@@ -3202,7 +3247,7 @@ _UNDO_CMDS = _MUTATING_CMDS - {'copy','edit'}
 def _api_cmd():
     data = request.get_json(force=True, silent=True) or {}
     cmd = data.get('cmd')
-    if cmd not in ('select_event',):
+    if cmd not in ('select_event', 'ui_shift'):
         extra = f" {data}" if cmd == 'key_debug' else ''
         print(f"[CMD] {cmd} running={_seq.running} loop={_seq.loop_on} rec={_seq.recording}{extra}")
     if cmd in _UNDO_CMDS:
@@ -3226,9 +3271,12 @@ def _api_cmd():
     elif cmd == 'preview_routing':
         _seq.preview_routing(int(data.get('program', 0)), int(data.get('bank', 0)))
     elif cmd == 'set_routing_both':
-        _seq.set_routing_both(int(data.get('program', 0)),
-                               int(data.get('bank', 0)),
-                               prog_only=str(data.get('apply', '')).upper().startswith('PROG'))
+        fn = (_seq.set_track_routing_all if str(data.get('scope', '')).lower() == 'track'
+              else _seq.set_routing_both)
+        fn(int(data.get('program', 0)), int(data.get('bank', 0)),
+           prog_only=str(data.get('apply', '')).upper().startswith('PROG'))
+    elif cmd == 'ui_shift':
+        _seq._ui_shift = bool(data.get('on'))
     elif cmd == 'set_routing':
         v = data.get('value')
         _seq.set_routing(int(data.get('idx', 0)),
@@ -4297,6 +4345,7 @@ function openModal(name){
       {key:'program', label:'PROGRAM', value: pg==null ? 0 : pg, min:0, max:127},
       {key:'bank',    label:'BANK',    value: bk==null ? 0 : bk, min:0, max:127},
       {key:'apply',   label:'APPLY',   value: 0, bool:true, labels:['BOTH','PROG ONLY']},
+      {key:'scope',   label:'TO',      value: 0, bool:true, labels:['NOTE','TRACK']},
     ]};
   } else if(name === 'loop_play'){
     const b = curBar();
@@ -4606,7 +4655,16 @@ function showBar(){
   g.classList.toggle('on', !!_barMode);
 }
 
+let _uiShift = false;
+function _setUiShift(on){
+  if(on === _uiShift) return;
+  _uiShift = on;
+  cmd({cmd:'ui_shift', on});
+}
+document.addEventListener('keyup', e=>{ if(e.key === 'Shift') _setUiShift(false); });
+window.addEventListener('blur', ()=> _setUiShift(false));
 document.addEventListener('keydown', e=>{
+  if(e.key === 'Shift') _setUiShift(true);
 
   // Modal genérico tiene prioridad absoluta
   if(modalHandle(e)) return;
