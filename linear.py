@@ -135,6 +135,9 @@ SAMPLE_RATE = 44100
 BLOCK_SIZE  = 256
 
 
+STEP_CHORD_WIN = 0.06
+
+
 class SamplerEngine:
     """Mixer simple: hasta N voces de samples reproduciéndose simultáneamente."""
     def __init__(self):
@@ -338,6 +341,7 @@ class Sequencer:
         if _HAS_AUDIO:
             self._sampler.start()
         self._chord_held = set()       # step input: notas sostenidas
+        self._chord_orphans = set()    # notas de un acorde ya cerrado aún pulsadas
         self._chord_tick = 0           # tick donde se insertan
         self._chord_events = []        # refs a los eventos del acorde actual
         self._chord_t_start = 0.0      # perf_counter del primer note_on
@@ -788,7 +792,11 @@ class Sequencer:
                 self._held_notes[(ch, note)] = {
                     'note': note, 'vel': vel, 'tick_on': cur_tick, 'ev': ev}
             else:
-                # Step input: acorde si hay notas sostenidas
+                # Step input: acorde solo si entra dentro de la ventana
+                if self._chord_held and time.perf_counter() - self._chord_t_start > STEP_CHORD_WIN:
+                    self._chord_orphans |= self._chord_held
+                    self._chord_held = set()
+                    self._close_step_chord()
                 if not self._chord_held:
                     self.push_undo()
                 with self._lock:
@@ -811,19 +819,23 @@ class Sequencer:
                     _poke()
             else:
                 # Step input: soltar tecla
+                if note in self._chord_orphans:
+                    self._chord_orphans.discard(note)
+                    return
                 self._chord_held.discard(note)
-                if not self._chord_held:
-                    # Acorde terminado: calcular duración real y aplicar a todas
-                    dur_sec = max(0.05, time.perf_counter() - self._chord_t_start)
-                    tps = self._ticks_per_sec()
-                    dur_ticks = int(dur_sec * tps)
-                    with self._lock:
-                        for ev in self._chord_events:
-                            ev['len_ticks'] = dur_ticks
-                        self.song['locator_tick'] += ticks_per_step(self.song['resolution'])
-                        self._sync_event_from_locator()
-                    self._chord_events = []
+                if not self._chord_held and self._chord_events:
+                    self._close_step_chord()
                     _poke()
+
+    def _close_step_chord(self):
+        dur_sec = max(0.05, time.perf_counter() - self._chord_t_start)
+        dur_ticks = int(dur_sec * self._ticks_per_sec())
+        with self._lock:
+            for ev in self._chord_events:
+                ev['len_ticks'] = dur_ticks
+            self.song['locator_tick'] += ticks_per_step(self.song['resolution'])
+            self._sync_event_from_locator()
+        self._chord_events = []
 
     def _thru(self, msg):
         """Reenvía mensaje. Si pista es sampler: dispara sample local en vez de MIDI."""
