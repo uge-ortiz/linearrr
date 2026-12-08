@@ -969,8 +969,8 @@ class Sequencer:
         self._sampler.play(path, note=60, vel=100, vol=self._live_vol(t))
 
     def _vol_at(self, track, tick):
-        """VOL vigente en tick (incluido): última nota con VOL fijado; si no, 127."""
-        v = 127
+        """VOL vigente en tick (incluido): última nota con VOL fijado; si no, el VOL de pista."""
+        v = int(track.get('vol', 127))
         for e in track['events']:
             if e['tick'] > tick:
                 break
@@ -1126,7 +1126,7 @@ class Sequencer:
         return sent
 
     def set_track_type(self, track_type, sample_dir=None, recall=None,
-                       out_name=None, channel=None):
+                       out_name=None, channel=None, vol=None):
         """Cambia tipo de pista. Si sampler + sample_dir → escanea samples."""
         with self._lock:
             t = self.song['tracks'][self.song['cur_track']]
@@ -1138,6 +1138,8 @@ class Sequencer:
                     t['port'] = idx
             if channel is not None:
                 t['channel'] = max(0, min(15, int(channel)))
+            if vol is not None:
+                t['vol'] = max(0, min(127, int(vol)))
             if sample_dir is not None:
                 t['sample_dir'] = sample_dir
             # Escanear samples si es sampler
@@ -1224,7 +1226,7 @@ class Sequencer:
         hit_dur = (hit_interval * gate) if gate < 0.98 else None
         # Efectos sample por evento
         sk = dict(note=note, vel=vel, dur_sec=hit_dur,
-                   vol=127 if vol is None else int(vol),
+                   vol=int(track.get('vol', 127)) if vol is None else int(vol),
                    reverse=bool(ev.get('sample_reverse', False)),
                    start=float(ev.get('sample_start', 0.0)),
                    attack_ms=int(ev.get('attack_ms', 0)),
@@ -3068,6 +3070,7 @@ class Sequencer:
                                  self.song['tracks'][ct].get('recall_prog'),
                                  self.song['tracks'][ct].get('recall_bank')],
                 'track_sample_dir': self.song['tracks'][ct].get('sample_dir', ''),
+                'track_vol': self.song['tracks'][ct].get('vol', 127),
                 'track_samples': self.song['tracks'][ct].get('samples', []),
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
                 'ev_program': (self._selected_event() or {}).get('program'),
@@ -3319,7 +3322,8 @@ def _api_cmd():
         _seq.set_track_type(data.get('type', 'midi'),
                              sample_dir=data.get('sample_dir'), recall=rc,
                              out_name=data.get('out'),
-                             channel=(int(ch) - 1) if ch is not None else None)
+                             channel=(int(ch) - 1) if ch is not None else None,
+                             vol=data.get('vol'))
     elif cmd == 'refresh_outs':
         _seq.refresh_outs()
     elif cmd == 'send_recall':
@@ -4391,6 +4395,7 @@ function openModal(name){
       {key:'channel', label:'CHANNEL', value: ((_state && _state.track_channel)||0)+1, min:1, max:16, whenType:0},
       {key:'sample_dir', label:'SAMPLE DIR', value: dir, string:true, picker:'dir', whenType:1},
       {key:'_info', label:'SAMPLES', value: samples.length, readonly:true, whenType:1},
+      {key:'vol', label:'TRACK VOL', value: (_state && _state.track_vol) ?? 127, min:0, max:127, whenType:1},
       {key:'recall', label:'RECALL', value: rc[0]?1:0, bool:true, labels:['OFF','ON'], whenType:0},
       {key:'recall_prog', label:'RECALL PROG', value: rcProg, min:0, max:127, whenType:0},
       {key:'recall_bank', label:'RECALL BANK', value: rcBank, min:0, max:127, whenType:0},
