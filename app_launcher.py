@@ -34,8 +34,8 @@ def _alert(title, message, buttons=('OK',), cancel=None, default=None):
 
 # Una sola instancia: el puerto 5002 y los puertos MIDI no se pueden compartir
 if _port_open():
-    _alert(f'{APP_NAME} ya está abierto',
-           'Solo puede haber una instancia. Cierra la ventana actual antes de abrir otra.')
+    _alert(f'{APP_NAME} is already open',
+           'Only one instance can run. Close the current window before opening another.')
     sys.exit(0)
 
 log_path = os.path.expanduser(f'~/Library/Logs/{APP_NAME}.log')
@@ -69,19 +69,19 @@ def _on_closing():
     if seq is None:
         return True
     if seq.running:
-        res = _alert('¿Cerrar mientras reproduce?',
-                     'El secuenciador está reproduciendo. ¿Seguro que quieres cerrar?',
-                     buttons=('Cerrar', 'Cancelar'), cancel='Cancelar')
+        res = _alert('Quit while playing?',
+                     'The sequencer is playing. Are you sure you want to quit?',
+                     buttons=('Quit', 'Cancel'), cancel='Cancel')
         if res.returncode != 0:
             return False
     if seq.dirty:
-        name = os.path.basename(seq.song_path) if seq.song_path else 'el tema sin título'
-        res = _alert(f'¿Guardar los cambios de {name}?',
-                     'Si no los guardas, se perderán.',
-                     buttons=('No guardar', 'Cancelar', 'Guardar'), cancel='Cancelar')
+        name = os.path.basename(seq.song_path) if seq.song_path else 'the untitled song'
+        res = _alert(f'Save changes to {name}?',
+                     'Your changes will be lost if you don’t save them.',
+                     buttons=("Don't Save", 'Cancel', 'Save'), cancel='Cancel')
         if res.returncode != 0:
             return False
-        if res.stdout.strip().endswith(':Guardar'):
+        if res.stdout.strip().endswith(':Save'):
             # Sin título abre el diálogo; si lo cancela, no se cierra
             return bool(seq.save())
     return True

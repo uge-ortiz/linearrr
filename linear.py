@@ -378,10 +378,10 @@ class Sequencer:
                     if t.get('type', 'midi') == 'midi' and t.get('events')
                     and not t.get('recall_on')]
             if miss:
-                self._flash_label = f"GUARDADO — SIN PROGRAMA EN: {','.join(miss)}"
+                self._flash_label = f"SAVED — NO PROGRAM ON: {','.join(miss)}"
                 dur, warn = 4.0, True
             else:
-                self._flash_label = "GUARDADO"
+                self._flash_label = "SAVED"
                 dur, warn = 1.5, False
             self._flash_ts = time.time()
             self._flash_dur, self._flash_warn = dur, warn
@@ -1043,7 +1043,7 @@ class Sequencer:
                     except: pass
                     self._mark_known(ch, prog, v, port)
                     if prog is None:
-                        self._flash_label = f"BANK {v} · ELIGE PROG (FADER 1)"
+                        self._flash_label = f"BANK {v} · PICK PROG (FADER 1)"
                         self._flash_dur = 3.0
 
     def _mark_known(self, ch, program=None, bank=None, port=None):
@@ -1100,7 +1100,7 @@ class Sequencer:
                 if bank is not None:
                     self._known[i]['bank'] = int(bank)
             if ti is None:
-                self._flash_label = f"RECALL {sent} PISTAS" if sent else "RECALL: NINGUNA PISTA"
+                self._flash_label = f"RECALL {sent} TRACKS" if sent else "RECALL: NO TRACKS"
                 self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
         return sent
 
@@ -1351,8 +1351,8 @@ class Sequencer:
         with self._lock:
             i = self.EV_FILTERS.index(self.ev_filter)
             self.ev_filter = self.EV_FILTERS[(i + 1) % len(self.EV_FILTERS)]
-            self._flash_label = {'all': 'VER: TODO', 'note': 'VER: NOTAS',
-                                 'cc': 'VER: CC'}[self.ev_filter]
+            self._flash_label = {'all': 'VIEW: ALL', 'note': 'VIEW: NOTES',
+                                 'cc': 'VIEW: CC'}[self.ev_filter]
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
             evs = self.song['tracks'][self.song['cur_track']]['events']
             tps = ticks_per_step(self.song['resolution'])
@@ -1411,7 +1411,7 @@ class Sequencer:
         with self._lock:
             evs, wrap = self._retro_window()
             if not evs:
-                self._flash_label = "RETRO: NADA QUE CAPTURAR"
+                self._flash_label = "RETRO: NOTHING TO CAPTURE"
                 self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 return
             res = self.song['resolution']
@@ -1434,7 +1434,7 @@ class Sequencer:
                 self._insert_event(ev, advance=False)
             self._retro_buf.clear()
             self.dirty = True
-            self._flash_label = f"T{ct+1} ● RETRO {len(evs)} NOTAS"
+            self._flash_label = f"T{ct+1} ● RETRO {len(evs)} NOTES"
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
 
     def retro_capture_laps(self):
@@ -1444,8 +1444,8 @@ class Sequencer:
         with self._lock:
             sel = self.song['sel']
             if not (self.loop_on and sel) or not self._retro_buf:
-                self._flash_label = ("RETRO VUELTAS: ACTIVA UN LOOP" if not (self.loop_on and sel)
-                                     else "RETRO: NADA QUE CAPTURAR")
+                self._flash_label = ("RETRO LAPS: TURN ON A LOOP" if not (self.loop_on and sel)
+                                     else "RETRO: NOTHING TO CAPTURE")
                 self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 return
             lo, hi = sel['tick_start'], sel['tick_end']
@@ -1483,7 +1483,7 @@ class Sequencer:
             self._retro_buf.clear()
             self.dirty = True
             bars = (hi + extra - lo) // max(1, self._bar_ticks())
-            self._flash_label = f"T{ct+1} ● RETRO {n} VUELTAS → {bars} COMPASES"
+            self._flash_label = f"T{ct+1} ● RETRO {n} LAPS → {bars} BARS"
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 2.5, False
 
     def toggle_record(self):
@@ -2837,7 +2837,7 @@ class Sequencer:
             if idx == -1:
                 idx = self.song.get('cur_event', -1)
             if not (0 <= idx < len(evs)) or evs[idx].get('type') != 'note':
-                self._flash_label = 'SIN NOTA EN EL CURSOR'
+                self._flash_label = 'NO NOTE AT CURSOR'
                 self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 1.5, False
                 return
             ev = evs[idx]
@@ -2923,7 +2923,7 @@ class Sequencer:
                 t['recall_' + ('prog' if key == 'program' else 'bank')] = v
                 t['recall_on'] = True
             t[cur_key] = v
-            self._flash_label = f"{'PROG' if key == 'program' else 'BANK'} {v} · TODA LA PISTA ({n})"
+            self._flash_label = f"{'PROG' if key == 'program' else 'BANK'} {v} · WHOLE TRACK ({n})"
             self._flash_ts = time.time(); self._flash_dur, self._flash_warn = 2.0, False
             self.dirty = True
 
@@ -3168,7 +3168,7 @@ def _ask_save_path(default_name):
     name = default_name.replace('"', '')
     path = _dialog('save', f'''
     tell application "System Events" to activate
-    POSIX path of (choose file name with prompt "Guardar tema" default name "{name}")
+    POSIX path of (choose file name with prompt "Save song" default name "{name}")
     ''', save_filename=name)
     if path and not path.lower().endswith('.json'):
         path += '.json'
@@ -3178,7 +3178,7 @@ def _ask_save_path(default_name):
 def _ask_open_path():
     return _dialog('open', '''
     tell application "System Events" to activate
-    POSIX path of (choose file with prompt "Abrir tema" of type {"public.json"})
+    POSIX path of (choose file with prompt "Open song" of type {"public.json"})
     ''', file_types=('Song (*.json)',))
 
 
@@ -3207,7 +3207,7 @@ def _api_pick_dir():
     loc = f' default location (POSIX file "{cur}")' if cur else ''
     f = _dialog('open', (
         'tell application "System Events" to activate\n'
-        'POSIX path of (choose file with prompt "Elige un sample" '
+        'POSIX path of (choose file with prompt "Pick a sample" '
         f'{loc})'), directory=cur)
     path = (os.path.dirname(f) + '/') if f else ''
     return Response(json.dumps({'path': path}), mimetype='application/json')
@@ -3859,7 +3859,7 @@ body.view-macro #trk-tabs{display:none}
   <div id="modal">
     <div id="modal-title">—</div>
     <div id="modal-fields"></div>
-    <div id="modal-hint">TAB campo · ↑↓ valor · ENTER ok · ESC cancel</div>
+    <div id="modal-hint">TAB field · ↑↓ value · ENTER ok · ESC cancel</div>
   </div>
 
   <div id="conf">
@@ -3882,7 +3882,7 @@ body.view-macro #trk-tabs{display:none}
     <div class="ftr-cell"><span class="lbl">SEL STEP</span><span class="key">&#8679;&#8593;&#8595;</span></div>
     <div class="ftr-cell"><span class="lbl">FIELD</span><span class="key">&#8592;&#8594;</span></div>
     <div class="ftr-cell"><span class="lbl">RES</span><span class="key">&#8997;n</span></div>
-    <div class="ftr-cell"><span class="lbl">TRIPLET</span><span class="key">T</span></div>
+    <div class="ftr-cell"><span class="lbl">TRIPLET</span><span class="key">&#8997;T</span></div>
     <div class="ftr-cell"><span class="lbl">DOTTED</span><span class="key">.</span></div>
     <div class="ftr-cell"><span class="lbl">GOTO</span><span class="key">&#8679;nnn</span></div>
     <div class="ftr-cell"><span class="lbl">TRANSP</span><span class="key">&lt; &gt;</span></div>
@@ -3935,7 +3935,7 @@ function renderEvents(evs, curRow, curField, followRow){
   const c=document.getElementById('evlist');
   c.innerHTML='';
   if(!evs.length){
-    c.innerHTML='<div class="ev-empty">— NO EVENTS · TOCA UNA NOTA MIDI —</div>';
+    c.innerHTML='<div class="ev-empty">— NO EVENTS · PLAY A MIDI NOTE —</div>';
     return;
   }
   // Field index → columna (LOC=0, KIND=1, NOTE=2, VEL=3, LEN=4, VOL=5, MICRO=6, GATE=7, RTCH=8, RDIV=9)
@@ -4648,7 +4648,7 @@ let _barMode = null;  // 'I' | 'D' | 'T'
 function showBar(){
   const labels = {I:'INSERT BARS: ', D:'DELETE BARS: ', T:'TEMPO BPM: ',
                   P:'PROGRAM (0-127): ',
-                  O:'TRACK PORT (1 o 2): '};
+                  O:'TRACK PORT (1 or 2): '};
   const g=document.getElementById('goto');
   document.getElementById('goto-lbl').textContent = labels[_barMode] || '';
   document.getElementById('goto-buf').textContent = _barBuf;
@@ -4739,7 +4739,7 @@ document.addEventListener('keydown', e=>{
     else if(e.key==='o' || e.key==='O'){ fileAction('open'); e.preventDefault(); }
     else if(e.key==='l' || e.key==='L'){ cmd({cmd:'toggle_loop'}); e.preventDefault(); }
     else if(e.altKey && (e.key==='n' || e.key==='N' || e.code==='KeyN')){
-      if(confirm('¿Nuevo song? Se perderán cambios no guardados.')) cmd({cmd:'new'});
+      if(confirm('New song? Unsaved changes will be lost.')) cmd({cmd:'new'});
       e.preventDefault();
     }
     else if(e.key===','){ toggleConf(); renderConf(_state&&_state.settings); e.preventDefault(); }
@@ -4802,7 +4802,11 @@ document.addEventListener('keydown', e=>{
   else if(e.code==='KeyF'){ cmd({cmd:'cycle_ev_filter'}); e.preventDefault(); }
   else if(e.code==='KeyU'){ cmd({cmd:'send_recall'}); e.preventDefault(); }
   else if(e.key==='i' || e.key==='I'){ _barMode='I'; _barBuf=''; showBar(); e.preventDefault(); }
-  else if(e.code==='KeyT'){ cmd({cmd:'toggle_triplet'}); e.preventDefault(); }
+  else if(e.code==='KeyT'){
+    if(e.altKey) cmd({cmd:'toggle_triplet'});
+    else openModal('track_type');
+    e.preventDefault();
+  }
   else if(e.code==='Period'){ cmd({cmd:'toggle_dotted'}); e.preventDefault(); }
   else if(e.code==='KeyA'){ cmd({cmd:'audition'}); e.preventDefault(); }
   else if(e.code==='KeyN'){
