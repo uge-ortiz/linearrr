@@ -2375,10 +2375,10 @@ class Sequencer:
                 tr['events'] = [e for e in tr['events'] if not (lo <= e['tick'] < hi)]
             self.song['cur_event'] = -1
 
-    def copy_selected(self, all_tracks=False):
+    def copy_selected(self, all_tracks=False, single=False):
         with self._lock:
             sel = self.song['sel']
-            if sel is None and not all_tracks:
+            if single or (sel is None and not all_tracks):
                 # Single event
                 ct = self.song['cur_track']
                 evs = self.song['tracks'][ct]['events']
@@ -2582,11 +2582,11 @@ class Sequencer:
                         (t == 'note' and preview_key in ('note','program','bank'))):
             self._preview_event(preview)
 
-    def duplicate_selected(self, all_tracks=False):
+    def duplicate_selected(self, all_tracks=False, single=False):
         """Si hay selección, duplica el rango justo después. Si no, copia evento."""
         with self._lock:
             sel = self.song['sel']
-            if sel is None and not all_tracks:
+            if single or (sel is None and not all_tracks):
                 ct = self.song['cur_track']
                 evs = self.song['tracks'][ct]['events']
                 if not evs or self.song['cur_event'] < 0 or self.song['cur_event'] >= len(evs):
@@ -3359,11 +3359,13 @@ def _api_cmd():
     elif cmd == 'delete_event':
         _seq.delete_current_event()
     elif cmd == 'copy':
-        _seq.copy_selected(all_tracks=bool(data.get('all', False)))
+        _seq.copy_selected(all_tracks=bool(data.get('all', False)),
+                           single=bool(data.get('single', False)))
     elif cmd == 'paste':
         _seq.paste_at_locator(all_tracks=bool(data.get('all', False)))
     elif cmd == 'duplicate':
-        _seq.duplicate_selected(all_tracks=bool(data.get('all', False)))
+        _seq.duplicate_selected(all_tracks=bool(data.get('all', False)),
+                                single=bool(data.get('single', False)))
     elif cmd == 'extend_sel':
         _seq.extend_selection(data.get('dir', 'down'),
                               granularity=data.get('gran', 'step'))
@@ -4765,9 +4767,10 @@ document.addEventListener('keydown', e=>{
 
   if(e.metaKey){
     const all = e.shiftKey;
-    if(e.key==='c' || e.key==='C'){ cmd({cmd:'copy', all:all}); e.preventDefault(); }
+    const single = e.altKey;
+    if(e.code==='KeyC'){ cmd({cmd:'copy', all:all && !single, single:single}); e.preventDefault(); }
     else if(e.key==='v' || e.key==='V'){ cmd({cmd:'paste', all:all}); e.preventDefault(); }
-    else if(e.key==='d' || e.key==='D'){ cmd({cmd:'duplicate', all:all}); e.preventDefault(); }
+    else if(e.code==='KeyD'){ cmd({cmd:'duplicate', all:all && !single, single:single}); e.preventDefault(); }
     else if(e.key==='s' || e.key==='S'){
       fileAction(e.shiftKey ? 'save_as' : 'save');
       e.preventDefault();
