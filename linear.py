@@ -376,19 +376,10 @@ class Sequencer:
         return True
 
     def _warn_missing_programs(self):
-        """Como rrresponseq: avisa de pistas MIDI con notas pero sin programa que recordar."""
         with self._lock:
-            miss = [str(i + 1) for i, t in enumerate(self.song['tracks'])
-                    if t.get('type', 'midi') == 'midi' and t.get('events')
-                    and not t.get('recall_on')]
-            if miss:
-                self._flash_label = f"SAVED — NO PROGRAM ON: {','.join(miss)}"
-                dur, warn = 4.0, True
-            else:
-                self._flash_label = "SAVED"
-                dur, warn = 1.5, False
+            self._flash_label = "SAVED"
             self._flash_ts = time.time()
-            self._flash_dur, self._flash_warn = dur, warn
+            self._flash_dur, self._flash_warn = 1.5, False
 
     def save(self):
         """Cmd+S: al archivo actual, o pregunta dónde si es un tema nuevo."""
