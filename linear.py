@@ -4379,7 +4379,7 @@ function openModal(name){
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
-      {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8},
+      {key:'track',    label:'TRK (0=ALL)', value: 0, min:0, max:8},
       {key:'times',    label:'TIMES',    value: 2,   min:1},
       {key:'mode',     label:'MODE',     value: 0, bool:true, labels:['MERGE','REPLACE']},
     ]};
