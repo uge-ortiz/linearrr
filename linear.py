@@ -4482,7 +4482,7 @@ function openModal(name){
       _rangeField,
       {key:'from_bar', label:'FROM BAR', value: b,   min:1, hideWhenSel:true},
       {key:'to_bar',   label:'TO BAR',   value: b+1, min:1, hideWhenSel:true},
-      {key:'track',    label:'TRK (0=ALL)', value: 0, min:0, max:8},
+      {key:'track',    label:'TRK (0=ALL)', value: curTrack(), min:0, max:8},
       {key:'event_type', label:'TYPE', value: 0, cycle:true,
        labels:['all','note','cc','prog','bank']},
       {key:'note_lo', label:'NOTE FROM', value: 0,   min:0, max:127, note:true},
