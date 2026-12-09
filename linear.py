@@ -2616,7 +2616,8 @@ class Sequencer:
                     while i < len(tr['events']) and tr['events'][i]['tick'] <= ev['tick']:
                         i += 1
                     tr['events'].insert(i, ev)
-            # Mover selección al rango duplicado
+            if self.loop_on:
+                return
             self.song['sel'] = {'tick_start': lo + span, 'tick_end': hi + span}
             self.song['locator_tick'] = lo + span
             self._sync_event_from_locator()
