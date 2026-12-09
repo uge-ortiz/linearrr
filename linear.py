@@ -454,6 +454,7 @@ class Sequencer:
         with self._lock:
             for k, v in data.items():
                 self.song[k] = v
+            self.song['last_loop'] = data.get('last_loop')
             self.dirty = False
         # El programa/banco vigente es estado de sesión: al cargar no debe
         # estampar nada, o la primera nota pisaría el patch que el usuario
@@ -502,6 +503,7 @@ class Sequencer:
             self.song['cur_field'] = 0
             self.song['cur_track'] = 0
             self.song['sel'] = None
+            self.song['last_loop'] = None
             self.song['resolution'] = 16
             self.song['bpm'] = float(config.BPM)
             self.clipboard = None
@@ -521,6 +523,7 @@ class Sequencer:
             if hi <= lo:
                 return
             self.song['sel'] = {'tick_start': lo, 'tick_end': hi, 'anchor': lo}
+            self.song['last_loop'] = [int(from_bar), int(to_bar)]
             self.loop_on = True
             self.song['locator_tick'] = lo
             self._sync_event_from_locator()
@@ -3065,6 +3068,7 @@ class Sequencer:
                 'running': self.running,
                 'recording': self.recording,
                 'loop_on': self.loop_on,
+                'last_loop': self.song.get('last_loop'),
                 'dirty': self.dirty,
                 'song_name': (os.path.splitext(os.path.basename(self.song_path))[0]
                               if self.song_path else 'UNTITLED'),
@@ -4390,9 +4394,10 @@ function openModal(name){
     ]};
   } else if(name === 'loop_play'){
     const b = curBar();
+    const ll = _state && _state.last_loop;
     _modal = {cmd:'set_loop_playback', title:'LOOP PLAYBACK', cur:0, fields:[
-      {key:'from_bar', label:'FROM BAR', value: b,   min:1},
-      {key:'to_bar',   label:'TO BAR',   value: b+2, min:1},
+      {key:'from_bar', label:'FROM BAR', value: ll ? ll[0] : b,   min:1},
+      {key:'to_bar',   label:'TO BAR',   value: ll ? ll[1] : b+2, min:1},
     ]};
   } else if(name === 'track_type'){
     const isSampler = _state && _state.track_type === 'sampler';
