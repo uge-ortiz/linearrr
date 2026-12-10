@@ -138,6 +138,13 @@ BLOCK_SIZE  = 256
 STEP_CHORD_WIN = 0.06
 
 
+def _click_buf(freq, ms=25):
+    if not _HAS_AUDIO:
+        return None
+    t = _np.arange(int(SAMPLE_RATE * ms / 1000)) / SAMPLE_RATE
+    return (_np.sin(2 * _np.pi * freq * t) * _np.exp(-t * 180)).astype(_np.float32)
+
+
 class SamplerEngine:
     """Mixer simple: hasta N voces de samples reproduciéndose simultáneamente."""
     def __init__(self):
@@ -340,6 +347,10 @@ class Sequencer:
         self._sampler = SamplerEngine()
         if _HAS_AUDIO:
             self._sampler.start()
+            self._sampler.cache['__click_hi'] = _click_buf(1760)
+            self._sampler.cache['__click_lo'] = _click_buf(880)
+        self.click_on = False
+        self._click_beat = None
         self._chord_held = set()       # step input: notas sostenidas
         self._chord_orphans = set()    # notas de un acorde ya cerrado aún pulsadas
         self._chord_tick = 0           # tick donde se insertan
@@ -500,6 +511,25 @@ class Sequencer:
             self.clipboard = None
             self.dirty = False
             self.song_path = None
+
+    def toggle_click(self):
+        with self._lock:
+            self.click_on = not self.click_on
+            self._click_beat = None
+
+    def _do_click(self, cur_tick):
+        if not self.click_on:
+            return
+        beat = cur_tick // TPQ
+        if beat == self._click_beat:
+            return
+        if self._click_beat is None and cur_tick % TPQ > TPQ // 16:
+            self._click_beat = beat
+            return
+        self._click_beat = beat
+        accent = beat % self.song['time_sig'][0] == 0
+        self._sampler.play('__click_hi' if accent else '__click_lo',
+                           vel=110 if accent else 80, vol=int(getattr(config, 'CLICK_VOL', 90)))
 
     def toggle_loop(self):
         with self._lock:
@@ -1540,6 +1570,7 @@ class Sequencer:
                 return
             self.running = True
             self._play_gen += 1
+            self._click_beat = None
             self._play_start_tick = self.song['locator_tick']
             self._play_start_time = time.perf_counter()
             self._last_emit_tick = [self._play_start_tick - 1
@@ -2051,6 +2082,9 @@ class Sequencer:
         sel = self.song['sel']
         if self.loop_on and sel is not None and sel['tick_end'] > cur_tick:
             nxt = sel['tick_end'] if nxt is None else min(nxt, sel['tick_end'])
+        if self.click_on:
+            nb = (cur_tick // TPQ + 1) * TPQ
+            nxt = nb if nxt is None else min(nxt, nb)
         cands = [] if nxt is None else [self._time_at(nxt)]
         if self._sched:
             cands.append(self._sched[0][0])
@@ -2085,6 +2119,7 @@ class Sequencer:
             with self._lock:
                 cur_tick = self._wrap_loop(self._tick_at(now), now)
                 tracks = list(self.song['tracks'])
+            self._do_click(cur_tick)
             audible = self._audible(tracks)
             for ti, track in audible:
                 self._emit_range(track, self._last_emit_tick[ti], cur_tick)
@@ -3059,6 +3094,7 @@ class Sequencer:
                 'running': self.running,
                 'recording': self.recording,
                 'loop_on': self.loop_on,
+                'click_on': self.click_on,
                 'last_loop': self.song.get('last_loop'),
                 'dirty': self.dirty,
                 'song_name': (os.path.splitext(os.path.basename(self.song_path))[0]
@@ -3396,6 +3432,8 @@ def _api_cmd():
         _seq.undo()
     elif cmd == 'redo':
         _seq.redo()
+    elif cmd == 'toggle_click':
+        _seq.toggle_click()
     elif cmd == 'toggle_loop':
         _seq.toggle_loop()
     elif cmd == 'set_loop_playback':
@@ -3526,6 +3564,8 @@ html,body{width:100%;height:100%;overflow:hidden;background:#0a0a0a;
 #hdr-loop{font-size:24px;line-height:72px;color:#3A4A53;letter-spacing:1px;
   transition:color .2s}
 #hdr-loop.on{color:#5BD075;text-shadow:0 0 10px rgba(91,208,117,0.6)}
+#hdr-click{font-size:13px;line-height:72px;color:#3A4A53;letter-spacing:2px;transition:color .2s}
+#hdr-click.on{color:#F2C94C;text-shadow:0 0 10px rgba(242,201,76,0.6)}
 #hdr-rec{width:14px;height:14px;border-radius:50%;background:#FF3344;opacity:0.22;
   transition:opacity .2s}
 #hdr-rec.on{opacity:1;animation:rec-blink 1s ease-in-out infinite}
@@ -3853,6 +3893,7 @@ body.view-macro #trk-tabs{display:none}
     <div id="hdr-locator">001.01.16</div>
     <div id="hdr-right">
       <div id="hdr-res">1/16</div>
+      <div id="hdr-click">CLK</div>
       <div id="hdr-loop">&#8634;</div>
       <div id="hdr-rec"></div>
       <div id="hdr-bpm">120</div>
@@ -3910,6 +3951,7 @@ body.view-macro #trk-tabs{display:none}
     <div class="ftr-cell"><span class="lbl">REW</span><span class="key">0</span></div>
     <div class="ftr-cell"><span class="lbl">REC</span><span class="key">R</span></div>
     <div class="ftr-cell"><span class="lbl">LOOP</span><span class="key">&#8984;L</span></div>
+    <div class="ftr-cell"><span class="lbl">CLICK</span><span class="key">&#8984;K</span></div>
     <div class="ftr-cell"><span class="lbl">SAVE</span><span class="key">&#8984;S</span></div>
     <div class="ftr-cell"><span class="lbl">OPEN</span><span class="key">&#8984;O</span></div>
     <div class="ftr-cell"><span class="lbl">SETTINGS</span><span class="key">&#8984;,</span></div>
@@ -4256,6 +4298,7 @@ function applyState(s){
   loc.classList.toggle('playing', !!s.running);
   document.getElementById('hdr-rec').classList.toggle('on', !!s.recording);
   document.getElementById('hdr-loop').classList.toggle('on', !!s.loop_on);
+  document.getElementById('hdr-click').classList.toggle('on', !!s.click_on);
   let status='SAVED';
   if(s.dirty) status='DIRTY';
   if(s.recording) status='REC';
@@ -4777,6 +4820,7 @@ document.addEventListener('keydown', e=>{
     }
     else if(e.key==='o' || e.key==='O'){ fileAction('open'); e.preventDefault(); }
     else if(e.key==='l' || e.key==='L'){ cmd({cmd:'toggle_loop'}); e.preventDefault(); }
+    else if(e.code==='KeyK'){ cmd({cmd:'toggle_click'}); e.preventDefault(); }
     else if(e.altKey && (e.key==='n' || e.key==='N' || e.code==='KeyN')){
       if(confirm('New song? Unsaved changes will be lost.')) cmd({cmd:'new'});
       e.preventDefault();
