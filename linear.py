@@ -637,7 +637,7 @@ class Sequencer:
     FEEL_PRESETS = [
         ('CLEAN', 0.0, 0.50, False, 0),    # transparente: tick exacto, gate libre
         ('HW',    2.0, 0.58, True,  96),   # hardware seq: wobble + swing + len fijo
-        ('MACHINE', 0.0, 0.50, False, 96), # MPC: rec cuantizado, full level
+        ('MACHINE', 0.0, 0.50, False, 96), # MPC: rec cuantizado
     ]
 
     def _machine(self):
@@ -826,7 +826,7 @@ class Sequencer:
                     cur_tick = self._chord_anchor_tick
                 rec_tick, rec_vel = cur_tick, vel
                 if self._machine():
-                    rec_tick, rec_vel = self._machine_tick(cur_tick), 127
+                    rec_tick = self._machine_tick(cur_tick)
                 # Igual que en step input: insertar ya, para verla al tocarla
                 with self._lock:
                     ev = _new_note(rec_tick, self.song['resolution'], note, rec_vel)
@@ -850,8 +850,7 @@ class Sequencer:
                         self._chord_tick = self.song['locator_tick']
                         self._chord_events = []
                         self._chord_t_start = time.perf_counter()
-                    ev = _new_note(self._chord_tick, self.song['resolution'], note,
-                                   127 if self._machine() else vel)
+                    ev = _new_note(self._chord_tick, self.song['resolution'], note, vel)
                     self._apply_track_routing_to_note(ev, self.song['cur_track'])
                     self._insert_event(ev, advance=False)
                     self._chord_events.append(ev)
