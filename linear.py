@@ -337,6 +337,7 @@ class Sequencer:
         # verlas al instante) pero el loop no debe emitirlas, o el note_off que
         # programaría cortaría el thru que está sonando bajo los dedos.
         self._rec_live = set()
+        self._rec_skip = set()
         self._audition_note = None   # nota sonando por audición de patch
         self._nano_gesture_cc = None
         self._nano_gesture_ts = 0.0
@@ -636,7 +637,23 @@ class Sequencer:
     FEEL_PRESETS = [
         ('CLEAN', 0.0, 0.50, False, 0),    # transparente: tick exacto, gate libre
         ('HW',    2.0, 0.58, True,  96),   # hardware seq: wobble + swing + len fijo
+        ('MACHINE', 0.0, 0.50, True, 96),  # MPC: rec cuantizado, full level, len fijo
     ]
+
+    def _machine(self):
+        return self.song.get('feel') == 'MACHINE'
+
+    def _machine_ahead(self, tick):
+        step = ticks_per_step(self.song['resolution'])
+        return tick % step >= step / 2
+
+    def _machine_tick(self, tick):
+        step = ticks_per_step(self.song['resolution'])
+        q = int(round(tick / step)) * step
+        sel = self.song['sel']
+        if self.loop_on and sel and q >= sel['tick_end']:
+            q = sel['tick_start'] + (q - sel['tick_end'])
+        return q
 
     def apply_feel(self, name):
         for n, wob, sw, fixed, ppqn in self.FEEL_PRESETS:
@@ -807,11 +824,16 @@ class Sequencer:
                     self._chord_anchor_t = now_t
                 elif now_t - getattr(self, '_chord_anchor_t', 0) < 0.05:
                     cur_tick = self._chord_anchor_tick
+                rec_tick, rec_vel = cur_tick, vel
+                if self._machine():
+                    rec_tick, rec_vel = self._machine_tick(cur_tick), 127
                 # Igual que en step input: insertar ya, para verla al tocarla
                 with self._lock:
-                    ev = _new_note(cur_tick, self.song['resolution'], note, vel)
+                    ev = _new_note(rec_tick, self.song['resolution'], note, rec_vel)
                     self._apply_track_routing_to_note(ev, self.song['cur_track'])
                     self._rec_live.add(id(ev))
+                    if rec_tick != cur_tick and self._machine_ahead(cur_tick):
+                        self._rec_skip.add(id(ev))
                     self._insert_event(ev, advance=False)
                 self._held_notes[(ch, note)] = {
                     'note': note, 'vel': vel, 'tick_on': cur_tick, 'ev': ev}
@@ -828,7 +850,8 @@ class Sequencer:
                         self._chord_tick = self.song['locator_tick']
                         self._chord_events = []
                         self._chord_t_start = time.perf_counter()
-                    ev = _new_note(self._chord_tick, self.song['resolution'], note, vel)
+                    ev = _new_note(self._chord_tick, self.song['resolution'], note,
+                                   127 if self._machine() else vel)
                     self._apply_track_routing_to_note(ev, self.song['cur_track'])
                     self._insert_event(ev, advance=False)
                     self._chord_events.append(ev)
@@ -856,7 +879,8 @@ class Sequencer:
         dur_ticks = int(dur_sec * self._ticks_per_sec())
         with self._lock:
             for ev in self._chord_events:
-                ev['len_ticks'] = dur_ticks
+                if not self._machine():
+                    ev['len_ticks'] = dur_ticks
             self.song['locator_tick'] += ticks_per_step(self.song['resolution'])
             self._sync_event_from_locator()
         self._chord_events = []
@@ -1436,7 +1460,8 @@ class Sequencer:
         if dur <= 0 and self.loop_on and sel:
             dur = (sel['tick_end'] - held['tick_on']) + (cur_tick - sel['tick_start'])
         ev = held['ev']
-        ev['len_ticks'] = max(1, dur)
+        if not self._machine():
+            ev['len_ticks'] = max(1, dur)
         self._rec_live.discard(id(ev))
 
     def _retro_note(self, note, vel, is_on):
@@ -1577,6 +1602,7 @@ class Sequencer:
                                      for _ in self.song['tracks']]
             self._held_notes.clear()
             self._rec_live.clear()
+            self._rec_skip.clear()
             self._retro_buf.clear()
             self._lap = 0
         threading.Thread(target=self._play_loop, daemon=True).start()
@@ -2069,6 +2095,9 @@ class Sequencer:
                 continue
             et = self._eff_tick(ev['tick'])
             if last < et <= cur_tick:
+                if self._rec_skip and id(ev) in self._rec_skip:
+                    self._rec_skip.discard(id(ev))
+                    continue
                 self._emit_event(track, ev,
                                  self._time_at(et) + self._hw_offset_sec(ev['tick']))
 
