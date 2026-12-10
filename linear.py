@@ -637,7 +637,7 @@ class Sequencer:
     FEEL_PRESETS = [
         ('CLEAN', 0.0, 0.50, False, 0),    # transparente: tick exacto, gate libre
         ('HW',    2.0, 0.58, True,  96),   # hardware seq: wobble + swing + len fijo
-        ('MACHINE', 0.0, 0.50, True, 96),  # MPC: rec cuantizado, full level, len fijo
+        ('MACHINE', 0.0, 0.50, False, 96), # MPC: rec cuantizado, full level
     ]
 
     def _machine(self):
@@ -879,8 +879,7 @@ class Sequencer:
         dur_ticks = int(dur_sec * self._ticks_per_sec())
         with self._lock:
             for ev in self._chord_events:
-                if not self._machine():
-                    ev['len_ticks'] = dur_ticks
+                ev['len_ticks'] = dur_ticks
             self.song['locator_tick'] += ticks_per_step(self.song['resolution'])
             self._sync_event_from_locator()
         self._chord_events = []
@@ -1460,8 +1459,7 @@ class Sequencer:
         if dur <= 0 and self.loop_on and sel:
             dur = (sel['tick_end'] - held['tick_on']) + (cur_tick - sel['tick_start'])
         ev = held['ev']
-        if not self._machine():
-            ev['len_ticks'] = max(1, dur)
+        ev['len_ticks'] = max(1, dur)
         self._rec_live.discard(id(ev))
 
     def _retro_note(self, note, vel, is_on):
