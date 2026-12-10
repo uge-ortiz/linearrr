@@ -266,6 +266,25 @@ def _new_note(tick, res, note=60, vel=100):
             'program':None, 'bank':None, 'vol':None}
 
 
+def _dedupe_notes(evs):
+    """Misma nota en el mismo tick: se queda la de más velocity."""
+    best = {}
+    out = []
+    for e in sorted(evs, key=lambda e: e['tick']):
+        if e.get('type') != 'note':
+            out.append(e)
+            continue
+        k = (e['tick'], e['note'])
+        if k in best:
+            if e['vel'] > best[k]['vel']:
+                out[out.index(best[k])] = e
+                best[k] = e
+            continue
+        best[k] = e
+        out.append(e)
+    return out
+
+
 def _new_cc(tick, res, cc=74, val=64, ramp=False):
     return {'type':'cc', 'tick':tick, 'res':res,
             'cc':cc, 'val':val, 'ramp':ramp}
@@ -1695,11 +1714,14 @@ class Sequencer:
             step = ticks_per_step(self.song['resolution'])
             lo, hi = self._sel_range()
             tracks = self.song['tracks'] if all_tracks else [self.song['tracks'][self.song['cur_track']]]
+            sel = self.song['sel']
+            wrap = self.loop_on and sel is not None and (lo, hi) == (sel['tick_start'], sel['tick_end'])
             for tr in tracks:
                 for e in tr['events']:
                     if lo <= e['tick'] < hi:
-                        e['tick'] = round(e['tick'] / step) * step
-                tr['events'].sort(key=lambda e: e['tick'])
+                        q = int(round(e['tick'] / step)) * step
+                        e['tick'] = lo + (q - hi) if wrap and q >= hi else q
+                tr['events'] = _dedupe_notes(tr['events'])
             self.dirty = True
 
     def goto_bar(self, bar):
@@ -2088,15 +2110,16 @@ class Sequencer:
 
     def _emit_range(self, track, last, cur_tick):
         for ev in track['events']:
+            et = self._eff_tick(ev['tick'])
+            if not (last < et <= cur_tick):
+                continue
+            if self._rec_skip and id(ev) in self._rec_skip:
+                self._rec_skip.discard(id(ev))
+                continue
             if self._rec_live and id(ev) in self._rec_live:
                 continue
-            et = self._eff_tick(ev['tick'])
-            if last < et <= cur_tick:
-                if self._rec_skip and id(ev) in self._rec_skip:
-                    self._rec_skip.discard(id(ev))
-                    continue
-                self._emit_event(track, ev,
-                                 self._time_at(et) + self._hw_offset_sec(ev['tick']))
+            self._emit_event(track, ev,
+                             self._time_at(et) + self._hw_offset_sec(ev['tick']))
 
     def _next_event_time(self, audible, cur_tick):
         nxt = None
