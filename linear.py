@@ -821,9 +821,17 @@ class Sequencer:
                     self._insert_event(ev, advance=False)
             else:
                 with self._lock:
-                    ev = _new_cc(self.song['locator_tick'],
-                                  self.song['resolution'], cc_num, val)
-                    self._insert_event(ev, advance=False)
+                    lt = self.song['locator_tick']
+                    evs = self.song['tracks'][self.song['cur_track']]['events']
+                    same = next((e for e in evs if e.get('type') == 'cc'
+                                 and e['tick'] == lt and e.get('cc') == cc_num), None)
+                    if same:
+                        same['val'] = val
+                        self.song['cur_event'] = evs.index(same)
+                        self.dirty = True
+                    else:
+                        self._insert_event(_new_cc(lt, self.song['resolution'], cc_num, val),
+                                           advance=False)
             _poke()
             return
         note, vel = msg[1], msg[2]
