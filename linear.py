@@ -371,6 +371,7 @@ class Sequencer:
             self._sampler.cache['__click_lo'] = _click_buf(880)
         self.click_on = False
         self._click_beat = None
+        self.scout_cc = None
         self._chord_held = set()       # step input: notas sostenidas
         self._chord_orphans = set()    # notas de un acorde ya cerrado aún pulsadas
         self._chord_tick = 0           # tick donde se insertan
@@ -531,6 +532,13 @@ class Sequencer:
             self.clipboard = None
             self.dirty = False
             self.song_path = None
+
+    def _scout_remap(self, msg):
+        """Knob scout del teclado → CC elegido en la tabla de referencia."""
+        if (self.scout_cc is not None and (msg[0] & 0xF0) == 0xB0
+                and msg[1] == getattr(config, 'SCOUT_SRC_CC', 21)):
+            return [msg[0], self.scout_cc, msg[2]]
+        return msg
 
     def toggle_click(self):
         with self._lock:
@@ -788,6 +796,7 @@ class Sequencer:
                     self._mark_known(msg[0] & 0x0F, bank=msg[2])
         if not msg or len(msg) < 3:
             return
+        msg = self._scout_remap(msg)
         status = msg[0] & 0xF0
         # MIDI thru SIEMPRE → oír lo que tocas
         self._thru(msg)
@@ -3528,6 +3537,9 @@ def _api_cmd():
         _seq.undo()
     elif cmd == 'redo':
         _seq.redo()
+    elif cmd == 'set_scout_cc':
+        cc = data.get('cc')
+        _seq.scout_cc = None if cc is None else max(0, min(127, int(cc)))
     elif cmd == 'set_track_synth':
         with _seq._lock:
             _seq.song['tracks'][_seq.song['cur_track']]['synth'] = data.get('name')
@@ -3855,6 +3867,8 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
 #ccref-body{column-count:3;column-gap:14px;font-size:10px;line-height:13px;height:calc(100% - 28px);column-fill:auto}
 #ccref-body .sec{color:#5BD075;letter-spacing:2px;margin-top:6px;break-after:avoid}
 #ccref-body .row{color:#8C9AA3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;break-inside:avoid}
+#ccref-body .row.sel{background:#F2C94C;color:#000}
+#ccref-body .row.sel b{color:#000}
 #ccref-body .row b{color:#fff;font-weight:400;display:inline-block;width:26px}
 #conf-hdr{font-size:22px;color:#FFD13A;letter-spacing:4px;margin-bottom:24px}
 .cf-row{display:flex;justify-content:space-between;align-items:center;
@@ -4047,7 +4061,7 @@ body.view-macro #trk-tabs{display:none}
     <div id="modal-hint">TAB field · ↑↓ value · ENTER ok · ESC cancel</div>
   </div>
 
-  <div id="ccref"><div id="ccref-hdr"><span id="ccref-name"></span><span class="hint">? NEXT · ESC CLOSE</span></div>
+  <div id="ccref"><div id="ccref-hdr"><span id="ccref-name"></span><span class="hint">↑↓ KNOB CC · ? NEXT · ESC CLOSE</span></div>
     <div id="ccref-body"></div></div>
 
   <div id="conf">
@@ -4855,16 +4869,18 @@ function _setUiShift(on){
 }
 document.addEventListener('keyup', e=>{ if(e.key === 'Shift') _setUiShift(false); });
 window.addEventListener('blur', ()=> _setUiShift(false));
-let _synths = null, _ccrefIdx = -1;
+let _synths = null, _ccrefIdx = -1, _ccrefRow = -1;
 function _esc(t){ return String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
 function renderCcref(){
   const sy = _synths[_ccrefIdx];
-  document.getElementById('ccref-name').textContent = sy ? sy.name.toUpperCase() : 'NO SYNTHS';
   let h = '', sec = null;
-  for(const r of (sy ? sy.rows : [])){
+  (sy ? sy.rows : []).forEach((r, i) => {
     if(r.sec !== sec){ sec = r.sec; h += '<div class="sec">' + _esc(sec.toUpperCase()) + '</div>'; }
-    h += '<div class="row"><b>' + r.cc + '</b>' + _esc(r.name) + '</div>';
-  }
+    h += '<div class="row' + (i === _ccrefRow ? ' sel' : '') + '"><b>' + r.cc + '</b>' + _esc(r.name) + '</div>';
+  });
+  const r = sy && sy.rows[_ccrefRow];
+  document.getElementById('ccref-name').textContent =
+    (sy ? sy.name.toUpperCase() : 'NO SYNTHS') + (r ? '  ·  KNOB → CC' + r.cc + ' ' + r.name.toUpperCase() : '');
   document.getElementById('ccref-body').innerHTML = h;
 }
 async function ccrefNext(){
@@ -4873,15 +4889,27 @@ async function ccrefNext(){
   if(!el.classList.contains('on')){
     const cur = _state && _state.track_synth;
     const i = _synths.findIndex(s => s.name === cur);
-    _ccrefIdx = i >= 0 ? i : 0;
+    const ni = i >= 0 ? i : 0;
+    if(ni !== _ccrefIdx){ _ccrefRow = -1; cmd({cmd:'set_scout_cc', cc:null}); }
+    _ccrefIdx = ni;
     el.classList.add('on');
   } else if(_synths.length){
     _ccrefIdx = (_ccrefIdx + 1) % _synths.length;
+    _ccrefRow = -1;
+    cmd({cmd:'set_scout_cc', cc:null});
   }
   if(_synths[_ccrefIdx]) cmd({cmd:'set_track_synth', name:_synths[_ccrefIdx].name});
   renderCcref();
 }
 function ccrefOpen(){ return document.getElementById('ccref').classList.contains('on'); }
+function ccrefMove(d){
+  const sy = _synths && _synths[_ccrefIdx];
+  if(!sy || !sy.rows.length) return;
+  _ccrefRow = _ccrefRow < 0 ? (d > 0 ? 0 : sy.rows.length - 1)
+                            : Math.max(0, Math.min(sy.rows.length - 1, _ccrefRow + d));
+  cmd({cmd:'set_scout_cc', cc: sy.rows[_ccrefRow].cc});
+  renderCcref();
+}
 
 document.addEventListener('keydown', e=>{
   if(e.key === 'Shift') _setUiShift(true);
@@ -4892,6 +4920,9 @@ document.addEventListener('keydown', e=>{
   if(e.key === '?' && !e.metaKey && !e.altKey){ ccrefNext(); e.preventDefault(); return; }
   if(e.key === 'Escape' && ccrefOpen()){
     document.getElementById('ccref').classList.remove('on'); e.preventDefault(); return;
+  }
+  if(ccrefOpen() && (e.key === 'ArrowUp' || e.key === 'ArrowDown') && !e.metaKey && !e.altKey){
+    ccrefMove((e.key === 'ArrowUp' ? -1 : 1) * (e.shiftKey ? 10 : 1)); e.preventDefault(); return;
   }
 
   // Retro por vueltas: Alt+Shift+R. WebKit puede dar e.key raro con Alt (‰, ®…)
