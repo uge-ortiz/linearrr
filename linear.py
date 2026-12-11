@@ -81,6 +81,28 @@ def note_name(n):
     return f"{NOTE_NAMES[n % 12]}{n // 12 - 2}"
 
 
+def _ev_len_ticks(ev):
+    if ev.get('len_ticks'):
+        return int(ev['len_ticks'])
+    return int(ev.get('len_steps', 1) * ticks_per_step(ev.get('res', 16)))
+
+
+def _lane_view(events, t0, t1):
+    """Notas [tick, len, note, vel] y marcas CC/PC [tick] relativas a t0, en [t0,t1)."""
+    notes, marks, pitches = [], [], []
+    for ev in events:
+        t = ev['tick']
+        if ev.get('type', 'note') == 'note':
+            pitches.append(ev['note'])
+            ln = _ev_len_ticks(ev)
+            if t < t1 and t + ln > t0:
+                notes.append([t - t0, ln, ev['note'], ev['vel']])
+        elif t0 <= t < t1:
+            marks.append(t - t0)
+    lo, hi = (min(pitches), max(pitches)) if pitches else (60, 60)
+    return {'notes': notes, 'marks': marks, 'lo': lo, 'hi': hi}
+
+
 def ticks_per_step(res):
     """Acepta int, 'NT' (tresillo, 2/3) o 'N.' (puntillo, 3/2)."""
     if isinstance(res, str):
@@ -2892,9 +2914,10 @@ class Sequencer:
                 s = ev['tick'] // tps
                 if start_step <= s < end_step:
                     ev_steps.append(s - start_step)
-            tracks.append({'steps': sorted(set(ev_steps)),
-                           'has': bool(tr['events']),
-                           'mute': tr['mute']})
+            lane = _lane_view(tr['events'], start_step * tps, end_step * tps)
+            lane.update({'steps': sorted(set(ev_steps)),
+                         'has': bool(tr['events']), 'mute': tr['mute']})
+            tracks.append(lane)
         sel_range = None
         if sel:
             s0 = (sel['tick_start'] // tps) - start_step
@@ -2905,6 +2928,7 @@ class Sequencer:
             'steps_per_bar': spb,
             'steps_per_beat': max(1, spb // max(1, self.song['time_sig'][0])),
             'start_step': start_step,
+            'tps': tps,
             'tracks': tracks,
             'cur_track': self.song['cur_track'],
             'loc_step': max(0, min(steps_total, loc_step - start_step)),
@@ -2924,10 +2948,13 @@ class Sequencer:
                 if ev['tick'] > max_tick:
                     max_tick = ev['tick']
         total_bars = max(8, (max_tick // bt) + 2)
-        tracks = []
+        tracks, lanes = [], []
         for tr in self.song['tracks']:
             bars = set(ev['tick'] // bt for ev in tr['events'])
             tracks.append(sorted(bars))
+            lane = _lane_view(tr['events'], 0, total_bars * bt)
+            lane['mute'] = tr['mute']
+            lanes.append(lane)
         sel = self.song['sel']
         sel_range = None
         if sel:
@@ -2936,7 +2963,9 @@ class Sequencer:
         return {
             'total_steps': total_bars,
             'steps_per_bar': 1,
+            'bar_ticks': bt,
             'tracks': tracks,
+            'lanes': lanes,
             'cur_track': self.song['cur_track'],
             'loc_step': loc_bar,
             'sel_range': sel_range,
@@ -4049,6 +4078,8 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
 .ov-cell.has{background:#FFFFFF}
 .ov-cell.bar{border-left:1px solid #3A4A53}
 .ov-cell.muted{background:#3A1A1A}
+#ov-cv{position:absolute;left:6px;right:6px;top:3px;bottom:3px;pointer-events:none}
+.mc-cv{position:absolute;left:0;top:0;pointer-events:none;z-index:2}
 #ov-sel{position:absolute;top:2px;bottom:2px;border:1px solid #3AC0E0;
   background:rgba(58,192,224,0.05);pointer-events:none;display:none}
 #ov-loc{position:absolute;top:0;bottom:0;width:1px;background:#FFD13A;
@@ -4139,6 +4170,7 @@ body.view-macro #trk-tabs{display:none}
   <div id="ov-label">SELECTION</div>
   <div id="ov-ruler"></div>
   <div id="overview">
+    <canvas id="ov-cv"></canvas>
     <div id="ov-loc"></div>
     <div id="ov-sel"></div>
   </div>
@@ -4316,6 +4348,78 @@ function toggleConf(){
   _confOpen = !_confOpen;
   document.getElementById('conf').classList.toggle('on', _confOpen);
 }
+function _fitCanvas(cv, w, h){
+  const dpr = window.devicePixelRatio || 1;
+  if(cv.width !== Math.round(w*dpr) || cv.height !== Math.round(h*dpr)){
+    cv.width = Math.round(w*dpr); cv.height = Math.round(h*dpr);
+  }
+  cv.style.width = w+'px'; cv.style.height = h+'px';
+  const g = cv.getContext('2d');
+  g.setTransform(dpr,0,0,dpr,0,0);
+  g.clearRect(0,0,w,h);
+  return g;
+}
+function _noteColor(vel, inSel, mute){
+  const a = (mute ? 0.3 : 1) * (0.45 + 0.55*Math.min(127,vel)/127);
+  return inSel ? 'rgba(91,208,117,'+a+')' : 'rgba(255,255,255,'+a+')';
+}
+function _pitchPos(lane, note, span){
+  const r = lane.hi - lane.lo;
+  return r ? (note - lane.lo) / r : 0.5;
+}
+
+function drawMacroCol(col, lane, m){
+  const cells = col.querySelectorAll('.mc-cell');
+  if(!cells.length) return;
+  let cv = col.querySelector('.mc-cv');
+  if(!cv){ cv = document.createElement('canvas'); cv.className='mc-cv'; col.appendChild(cv); }
+  const W = col.clientWidth, H = col.clientHeight;
+  const g = _fitCanvas(cv, W, H);
+  const c0 = cells[0].offsetTop;
+  const stride = cells.length > 1 ? cells[1].offsetTop - c0 : cells[0].offsetHeight;
+  const yAt = s => c0 + s * stride;
+  const iw = W - 10, span = lane.hi - lane.lo;
+  const nw = Math.max(4, Math.min(iw, iw / (span + 1)));
+  const tps = m.tps, sr = m.sel_range;
+  for(const [t, len, note, vel] of lane.notes){
+    const s = t / tps;
+    const y = Math.max(c0, yAt(s));
+    const y1 = Math.min(yAt(m.total_steps), yAt(s + len / tps)) - 1;
+    const x = 5 + _pitchPos(lane, note) * (iw - nw);
+    const inSel = sr && s >= sr[0] && s < sr[1];
+    g.fillStyle = _noteColor(vel, inSel, lane.mute);
+    g.fillRect(x, y, nw, Math.max(2, y1 - y));
+  }
+  g.fillStyle = 'rgba(58,192,224,0.8)';
+  for(const t of lane.marks) g.fillRect(1, yAt(t / tps), 3, 2);
+}
+
+function drawOverview(ov, W, H){
+  const g = _fitCanvas(document.getElementById('ov-cv'), W, H);
+  const totalT = ov.total_steps * ov.bar_ticks;
+  const lh = H / 8, xAt = t => t / totalT * W;
+  const sr = ov.sel_range;
+  for(let b=0; b<ov.total_steps; b++){
+    g.fillStyle = '#3A4A53';
+    g.fillRect(Math.round(xAt(b*ov.bar_ticks)), 0, 1, H);
+  }
+  ov.lanes.forEach((lane, t) => {
+    const top = t * lh;
+    g.fillStyle = t === ov.cur_track ? 'rgba(255,209,58,0.08)' : 'rgba(31,42,51,0.55)';
+    g.fillRect(0, top, W, lh - 1);
+    const nh = Math.max(1.5, Math.min(lh - 1, (lh - 1) / (lane.hi - lane.lo + 1) * 2));
+    for(const [tk, len, note, vel] of lane.notes){
+      const bar = tk / ov.bar_ticks;
+      const inSel = sr && bar >= sr[0] && bar < sr[1];
+      g.fillStyle = _noteColor(vel, inSel, lane.mute);
+      const y = top + (1 - _pitchPos(lane, note)) * (lh - 1 - nh);
+      g.fillRect(xAt(tk), y, Math.max(1.5, xAt(len) - 0.5), nh);
+    }
+    g.fillStyle = 'rgba(58,192,224,0.8)';
+    for(const tk of lane.marks) g.fillRect(xAt(tk), top + lh - 2, 1.5, 1.5);
+  });
+}
+
 function renderMacro(m){
   const grid = document.getElementById('mc-grid');
   if(!m) return;
@@ -4348,13 +4452,11 @@ function renderMacro(m){
     cols[t].classList.toggle('act', t===m.cur_track);
     cols[t].classList.toggle('muted', !!tr.mute);
     const cells = cols[t].querySelectorAll('.mc-cell');
-    const hasSet = new Set(tr.steps);
     for(let i=0; i<cells.length; i++){
-      const c = cells[i];
-      const has = hasSet.has(i);
       const inSel = m.sel_range && i >= m.sel_range[0] && i < m.sel_range[1];
-      c.className = 'mc-cell'+((m.start_step+i)%spb===0?' bar':'')+(has?' has':'')+(inSel?' in-sel':'');
+      cells[i].className = 'mc-cell'+((m.start_step+i)%spb===0?' bar':'')+(inSel?' in-sel':'');
     }
+    if(tr.notes) drawMacroCol(cols[t], tr, m);
   }
   // Locator y selección: líneas horizontales cruzando todas las columnas
   // Padding columna interno: 6px arriba/abajo + 4px gap entre celdas
@@ -4419,38 +4521,11 @@ function renderOverview(ov){
   if(!ov){ return; }
   const total = ov.total_steps;
   const spb = ov.steps_per_bar;
-  // Rebuild lanes si número de steps cambió
-  const need = (cont.querySelectorAll('.ov-lane').length !== 8) ||
-    (cont.querySelector('.ov-lane') && cont.querySelector('.ov-lane').children.length !== total);
-  if(need){
-    // Limpiar manteniendo loc y sel
-    Array.from(cont.querySelectorAll('.ov-lane')).forEach(n=>n.remove());
-    for(let t=0; t<8; t++){
-      const lane = document.createElement('div');
-      lane.className = 'ov-lane'+(t===ov.cur_track?' act':'');
-      for(let i=0; i<total; i++){
-        const c = document.createElement('div');
-        c.className = 'ov-cell' + (i%spb===0?' bar':'');
-        lane.appendChild(c);
-      }
-      cont.appendChild(lane);
-    }
-  }
-  // Actualizar cells
-  const lanes = cont.querySelectorAll('.ov-lane');
-  for(let t=0; t<8; t++){
-    lanes[t].classList.toggle('act', t===ov.cur_track);
-    const cells = lanes[t].children;
-    const hasSet = new Set(ov.tracks[t] || []);
-    for(let i=0; i<cells.length; i++){
-      const c = cells[i];
-      const has = hasSet.has(i);
-      c.className = 'ov-cell'+(i%spb===0?' bar':'')+(has?' has':'');
-    }
-  }
+  cont.querySelectorAll('.ov-lane').forEach(n=>n.remove());
   // Locator vertical line
   const cw = cont.clientWidth - 12;  // padding 6px x 2
   const stepW = cw / total;
+  if(ov.lanes) drawOverview(ov, cw, cont.clientHeight - 6);
   const loc = document.getElementById('ov-loc');
   loc.style.left = (6 + ov.loc_step * stepW) + 'px';
   renderOvRuler(ov, stepW);
