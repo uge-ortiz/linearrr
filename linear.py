@@ -419,6 +419,20 @@ class Sequencer:
             return self.save_to(self.song_path)
         return self.save_as()
 
+    def export_mid(self):
+        base = os.path.splitext(os.path.basename(self.song_path or 'song'))[0]
+        path = _ask_export_path(base + '.mid')
+        if not path:
+            return False
+        with self._lock:
+            data = song_to_smf(self.song)
+        with open(path, 'wb') as f:
+            f.write(data)
+        with self._lock:
+            self._flash_label, self._flash_ts = "MIDI EXPORTED", time.time()
+            self._flash_dur, self._flash_warn = 1.5, False
+        return True
+
     def save_as(self):
         path = _ask_save_path(os.path.basename(self.song_path or '') or 'song.json')
         return self.save_to(path) if path else False
@@ -3349,6 +3363,102 @@ def _ask_save_path(default_name):
     return path
 
 
+def _vlq(n):
+    out = [n & 0x7F]
+    n >>= 7
+    while n:
+        out.append(0x80 | (n & 0x7F))
+        n >>= 7
+    return bytes(reversed(out))
+
+
+def _smf_chunk(events):
+    """events: [(tick, order, bytes)] → MTrk con delta times."""
+    data, last = b'', 0
+    for tick, _, msg in sorted(events, key=lambda e: (e[0], e[1])):
+        data += _vlq(tick - last) + msg
+        last = tick
+    data += b'\x00\xff\x2f\x00'
+    return b'MTrk' + len(data).to_bytes(4, 'big') + data
+
+
+def _bank_msgs(ch, value):
+    v = max(0, min(127, int(value)))
+    mode = getattr(config, 'BANK_SELECT_CC', 0)
+    if mode == 'both':
+        return [bytes([0xB0 | ch, 0, 0]), bytes([0xB0 | ch, 32, v])]
+    return [bytes([0xB0 | ch, int(mode), v])]
+
+
+def _note_hits(ev):
+    if ev.get('len_ticks'):
+        total = ev['len_ticks']
+    else:
+        total = ev.get('len_steps', 1) * ticks_per_step(ev.get('res', 16))
+    ratchet = max(1, int(ev.get('ratchet', 1)))
+    rdiv = max(0.05, float(ev.get('rdiv', 1.0)))
+    gate = max(0.05, min(0.99, ev.get('gate', 0.95)))
+    step = total / ratchet * rdiv
+    dur = max(1, int(round(step * gate)))
+    return [(int(round(ev['tick'] + r * step)), dur) for r in range(ratchet)]
+
+
+def _track_smf_events(track):
+    ch = int(track['channel']) & 0x0F
+    name = (track.get('name') or '').encode('utf-8')[:120]
+    evs = [(0, 0, b'\xff\x03' + _vlq(len(name)) + name)]
+    state = {'vol': None, 'bank': None, 'program': None}
+    for ev in sorted(track['events'], key=lambda e: e['tick']):
+        t, kind = int(ev['tick']), ev.get('type', 'note')
+        if kind == 'note':
+            if ev.get('vol') is not None and ev['vol'] != state['vol']:
+                state['vol'] = ev['vol']
+                evs.append((t, 1, bytes([0xB0 | ch, 7, int(ev['vol'])])))
+            if ev.get('bank') is not None and ev['bank'] != state['bank']:
+                state['bank'] = ev['bank']
+                evs += [(t, 2, m) for m in _bank_msgs(ch, ev['bank'])]
+                if ev.get('program') is None and state['program'] is not None:
+                    evs.append((t, 3, bytes([0xC0 | ch, state['program']])))
+            if ev.get('program') is not None and ev['program'] != state['program']:
+                state['program'] = ev['program']
+                evs.append((t, 3, bytes([0xC0 | ch, int(ev['program'])])))
+            for on, dur in _note_hits(ev):
+                evs.append((on, 5, bytes([0x90 | ch, ev['note'], max(1, ev['vel'])])))
+                evs.append((on + dur, 0, bytes([0x80 | ch, ev['note'], 0])))
+        elif kind == 'cc':
+            evs.append((t, 4, bytes([0xB0 | ch, ev['cc'], ev['val']])))
+        elif kind == 'prog':
+            state['program'] = ev['program']
+            evs.append((t, 3, bytes([0xC0 | ch, int(ev['program'])])))
+        elif kind == 'bank':
+            state['bank'] = ev['msb']
+            evs += [(t, 2, m) for m in _bank_msgs(ch, ev['msb'])]
+    return evs
+
+
+def song_to_smf(song):
+    num, den = song.get('time_sig', [4, 4])
+    us = int(round(60_000_000 / float(song['bpm'])))
+    meta = [(0, 0, b'\xff\x51\x03' + us.to_bytes(3, 'big')),
+            (0, 1, bytes([0xFF, 0x58, 4, num, max(0, int(den).bit_length() - 1), 24, 8]))]
+    chunks = [_smf_chunk(meta)]
+    chunks += [_smf_chunk(_track_smf_events(t)) for t in song['tracks'] if t['events']]
+    head = b'MThd' + (6).to_bytes(4, 'big') + (1).to_bytes(2, 'big') \
+        + len(chunks).to_bytes(2, 'big') + TPQ.to_bytes(2, 'big')
+    return head + b''.join(chunks)
+
+
+def _ask_export_path(default_name):
+    name = default_name.replace('"', '')
+    path = _dialog('save', f'''
+    tell application "System Events" to activate
+    POSIX path of (choose file name with prompt "Export MIDI" default name "{name}")
+    ''', save_filename=name)
+    if path and not path.lower().endswith('.mid'):
+        path += '.mid'
+    return path
+
+
 def _ask_open_path():
     return _dialog('open', '''
     tell application "System Events" to activate
@@ -3366,6 +3476,8 @@ def _api_file():
         ok = _seq.save_as()
     elif action == 'open':
         ok = _seq.open_file()
+    elif action == 'export_mid':
+        ok = _seq.export_mid()
     else:
         ok = False
     _poke()
@@ -4078,6 +4190,7 @@ body.view-macro #trk-tabs{display:none}
     <div class="ftr-cell"><span class="lbl">LOOP</span><span class="key">&#8984;L</span></div>
     <div class="ftr-cell"><span class="lbl">CLICK</span><span class="key">&#8984;K</span></div>
     <div class="ftr-cell"><span class="lbl">SAVE</span><span class="key">&#8984;S</span></div>
+    <div class="ftr-cell"><span class="lbl">MIDI</span><span class="key">&#8984;E</span></div>
     <div class="ftr-cell"><span class="lbl">OPEN</span><span class="key">&#8984;O</span></div>
     <div class="ftr-cell"><span class="lbl">SETTINGS</span><span class="key">&#8984;,</span></div>
 
@@ -4990,6 +5103,7 @@ document.addEventListener('keydown', e=>{
       fileAction(e.shiftKey ? 'save_as' : 'save');
       e.preventDefault();
     }
+    else if(e.code==='KeyE'){ fileAction('export_mid'); e.preventDefault(); }
     else if(e.key==='Backspace' || e.key==='Delete'){
       cmd({cmd:'clear_field'}); e.preventDefault();
     }
