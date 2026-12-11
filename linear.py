@@ -81,6 +81,9 @@ def note_name(n):
     return f"{NOTE_NAMES[n % 12]}{n // 12 - 2}"
 
 
+BLOFELD_SOUND_REQ = [0xF0, 0x3E, 0x13, 0x00, 0x00, 0x7F, 0x00, 0xF7]
+
+
 def _ev_len_ticks(ev):
     if ev.get('len_ticks'):
         return int(ev['len_ticks'])
@@ -394,6 +397,7 @@ class Sequencer:
         self.click_on = False
         self._click_beat = None
         self.scout_cc = None
+        self._sx_listen = None         # (pista, t_inicio, t_último) mientras captura SysEx
         self._chord_held = set()       # step input: notas sostenidas
         self._chord_orphans = set()    # notas de un acorde ya cerrado aún pulsadas
         self._chord_tick = 0           # tick donde se insertan
@@ -477,6 +481,7 @@ class Sequencer:
             self._resolve_track_outs()
         if self._outs:
             self.send_recall()
+            self.send_sysex()
         return True
 
     def _remember_last_song(self, path):
@@ -557,6 +562,7 @@ class Sequencer:
                 t['events'] = []
                 t['mute'] = False
                 t['solo'] = False
+                t.pop('sysex', None)
             self.song['locator_tick'] = 0
             self.song['cur_event'] = -1
             self.song['cur_field'] = 0
@@ -568,6 +574,93 @@ class Sequencer:
             self.clipboard = None
             self.dirty = False
             self.song_path = None
+
+    # ── SysEx: captura y envío de volcados de sonido por pista ──
+    SX_IDLE = 1.5
+    SX_TIMEOUT = 30.0
+
+    def sysex_capture(self):
+        """⌘Y: escucha el volcado para la pista actual; al Blofeld se lo pide."""
+        with self._lock:
+            ti = self.song['cur_track']
+            t = self.song['tracks'][ti]
+            self._sx_listen = [ti, time.time(), None]
+            self._sx_flash("SYSEX LISTEN…")
+        if (t.get('synth') or '').lower() == 'blofeld':
+            out = self._track_out(t)
+            if out:
+                try: out.send_message(BLOFELD_SOUND_REQ)
+                except Exception: pass
+        threading.Thread(target=self._sx_watch, daemon=True).start()
+
+    def _sx_capture(self, msg):
+        with self._lock:
+            sl = self._sx_listen
+            if not sl:
+                return
+            t = self.song['tracks'][sl[0]]
+            if sl[2] is None:
+                t['sysex'] = []
+            t['sysex'].append(bytes(msg).hex())
+            sl[2] = time.time()
+            self.dirty = True
+
+    def _sx_watch(self):
+        while True:
+            time.sleep(0.1)
+            with self._lock:
+                sl = self._sx_listen
+                if not sl:
+                    return
+                now = time.time()
+                if sl[2] is not None and now - sl[2] > self.SX_IDLE:
+                    t = self.song['tracks'][sl[0]]
+                    n = sum(len(h) // 2 for h in t.get('sysex', []))
+                    self._sx_listen = None
+                    self._sx_flash(f"SYSEX T{sl[0]+1} · {n} BYTES")
+                    _poke()
+                    return
+                if sl[2] is None and now - sl[1] > self.SX_TIMEOUT:
+                    self._sx_listen = None
+                    self._sx_flash("SYSEX: NOTHING RECEIVED", warn=True)
+                    _poke()
+                    return
+
+    def _sx_flash(self, label, warn=False):
+        self._flash_label, self._flash_ts = label, time.time()
+        self._flash_dur, self._flash_warn = 2.0, warn
+
+    def _track_out(self, t):
+        port = t.get('port', 0)
+        return self._outs[port] if port < len(self._outs) else None
+
+    def _sx_jobs(self, ti=None):
+        with self._lock:
+            idxs = range(len(self.song['tracks'])) if ti is None else [ti]
+            return [(self._track_out(self.song['tracks'][i]), list(self.song['tracks'][i].get('sysex') or []))
+                    for i in idxs if self.song['tracks'][i].get('sysex')]
+
+    def send_sysex(self, ti=None):
+        """Reenvía los volcados guardados, espaciados a velocidad MIDI."""
+        jobs = self._sx_jobs(ti)
+        if not jobs:
+            return 0
+        def run():
+            n = 0
+            for out, msgs in jobs:
+                for h in msgs:
+                    data = list(bytes.fromhex(h))
+                    try:
+                        out and out.send_message(data)
+                    except Exception as e:
+                        print(f"[SYSEX] {e}")
+                    n += len(data)
+                    time.sleep(len(data) / getattr(config, 'SYSEX_BPS', 2500) + 0.02)
+            with self._lock:
+                self._sx_flash(f"SYSEX SENT · {n} BYTES")
+            _poke()
+        threading.Thread(target=run, daemon=True).start()
+        return len(jobs)
 
     def _scout_remap(self, msg):
         """Knob scout del teclado → CC elegido en la tabla de referencia."""
@@ -804,7 +897,7 @@ class Sequencer:
 
     def _open_input(self, name, cb, tag):
         inp = rtmidi.MidiIn()
-        inp.ignore_types(sysex=True, timing=True, active_sense=True)
+        inp.ignore_types(sysex=cb != self._on_keyboard, timing=True, active_sense=True)
         ports = inp.get_ports()
         for i, p in enumerate(ports):
             if name in p:
@@ -821,6 +914,9 @@ class Sequencer:
 
     def _on_keyboard(self, event, _):
         msg = event[0]
+        if msg and msg[0] == 0xF0:
+            self._sx_capture(msg)
+            return
         if msg and len(msg) >= 2 and (msg[0] & 0xF0) == 0xC0:
             with self._lock:
                 self._mark_known(msg[0] & 0x0F, msg[1])
@@ -3225,6 +3321,8 @@ class Sequencer:
                 'track_sample_dir': self.song['tracks'][ct].get('sample_dir', ''),
                 'track_vol': self.song['tracks'][ct].get('vol', 127),
                 'track_synth': self.song['tracks'][ct].get('synth'),
+                'track_sysex': sum(len(h) // 2 for h in self.song['tracks'][ct].get('sysex') or []),
+                'sx_listen': bool(self._sx_listen),
                 'track_samples': self.song['tracks'][ct].get('samples', []),
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
                 'ev_program': (self._selected_event() or {}).get('program'),
@@ -3432,10 +3530,19 @@ def _note_hits(ev):
     return [(int(round(ev['tick'] + r * step)), dur) for r in range(ratchet)]
 
 
-def _track_smf_events(track):
+def _sysex_smf(hexmsgs):
+    out = []
+    for h in hexmsgs:
+        body = bytes.fromhex(h)[1:]
+        out.append((0, 1, b'\xf0' + _vlq(len(body)) + body))
+    return out
+
+
+def _track_smf_events(track, shift=0):
     ch = int(track['channel']) & 0x0F
     name = (track.get('name') or '').encode('utf-8')[:120]
-    evs = [(0, 0, b'\xff\x03' + _vlq(len(name)) + name)]
+    head = [(0, 0, b'\xff\x03' + _vlq(len(name)) + name)] + _sysex_smf(track.get('sysex') or [])
+    evs = []
     state = {'vol': None, 'bank': None, 'program': None}
     for ev in sorted(track['events'], key=lambda e: e['tick']):
         t, kind = int(ev['tick']), ev.get('type', 'note')
@@ -3462,7 +3569,7 @@ def _track_smf_events(track):
         elif kind == 'bank':
             state['bank'] = ev['msb']
             evs += [(t, 2, m) for m in _bank_msgs(ch, ev['msb'])]
-    return evs
+    return head + [(t + shift, o, m) for t, o, m in evs]
 
 
 def song_to_smf(song):
@@ -3470,8 +3577,10 @@ def song_to_smf(song):
     us = int(round(60_000_000 / float(song['bpm'])))
     meta = [(0, 0, b'\xff\x51\x03' + us.to_bytes(3, 'big')),
             (0, 1, bytes([0xFF, 0x58, 4, num, max(0, int(den).bit_length() - 1), 24, 8]))]
+    pre = TPQ * 4 * num // den if any(t.get('sysex') for t in song['tracks']) else 0
     chunks = [_smf_chunk(meta)]
-    chunks += [_smf_chunk(_track_smf_events(t)) for t in song['tracks'] if t['events']]
+    chunks += [_smf_chunk(_track_smf_events(t, pre)) for t in song['tracks']
+               if t['events'] or t.get('sysex')]
     head = b'MThd' + (6).to_bytes(4, 'big') + (1).to_bytes(2, 'big') \
         + len(chunks).to_bytes(2, 'big') + TPQ.to_bytes(2, 'big')
     return head + b''.join(chunks)
@@ -3678,6 +3787,14 @@ def _api_cmd():
         _seq.undo()
     elif cmd == 'redo':
         _seq.redo()
+    elif cmd == 'sysex_capture':
+        _seq.sysex_capture()
+    elif cmd == 'sysex_send':
+        _seq.send_sysex(None if data.get('all') else _seq.song['cur_track'])
+    elif cmd == 'sysex_clear':
+        with _seq._lock:
+            _seq.song['tracks'][_seq.song['cur_track']].pop('sysex', None)
+            _seq.dirty = True
     elif cmd == 'set_scout_cc':
         cc = data.get('cc')
         _seq.scout_cc = None if cc is None else max(0, min(127, int(cc)))
@@ -4223,6 +4340,7 @@ body.view-macro #trk-tabs{display:none}
     <div class="ftr-cell"><span class="lbl">CLICK</span><span class="key">&#8984;K</span></div>
     <div class="ftr-cell"><span class="lbl">SAVE</span><span class="key">&#8984;S</span></div>
     <div class="ftr-cell"><span class="lbl">MIDI</span><span class="key">&#8984;E</span></div>
+    <div class="ftr-cell"><span class="lbl">SYSEX</span><span class="key">&#8984;Y</span></div>
     <div class="ftr-cell"><span class="lbl">OPEN</span><span class="key">&#8984;O</span></div>
     <div class="ftr-cell"><span class="lbl">SETTINGS</span><span class="key">&#8984;,</span></div>
 
@@ -5179,6 +5297,11 @@ document.addEventListener('keydown', e=>{
       e.preventDefault();
     }
     else if(e.code==='KeyE'){ fileAction('export_mid'); e.preventDefault(); }
+    else if(e.code==='KeyY'){
+      if(e.altKey) cmd({cmd:'sysex_clear'});
+      else cmd({cmd: e.shiftKey ? 'sysex_send' : 'sysex_capture'});
+      e.preventDefault();
+    }
     else if(e.key==='Backspace' || e.key==='Delete'){
       cmd({cmd:'clear_field'}); e.preventDefault();
     }
