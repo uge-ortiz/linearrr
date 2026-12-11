@@ -2,7 +2,7 @@
 import os
 from setuptools import setup
 
-RESOURCES = ['config.py'] + (['font'] if os.path.isdir('font') else [])
+RESOURCES = ['config.py'] + [d for d in ('font', 'synths') if os.path.isdir(d)]
 
 OPTIONS = {
     'argv_emulation': False,

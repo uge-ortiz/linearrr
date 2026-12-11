@@ -3164,6 +3164,7 @@ class Sequencer:
                                  self.song['tracks'][ct].get('recall_bank')],
                 'track_sample_dir': self.song['tracks'][ct].get('sample_dir', ''),
                 'track_vol': self.song['tracks'][ct].get('vol', 127),
+                'track_synth': self.song['tracks'][ct].get('synth'),
                 'track_samples': self.song['tracks'][ct].get('samples', []),
                 'track_current_program': self.song['tracks'][ct].get('current_program', 0),
                 'ev_program': (self._selected_event() or {}).get('program'),
@@ -3217,6 +3218,44 @@ def _find_font():
 
 
 _DISKET_PATH = _find_font()
+
+
+def _synth_dirs():
+    bases = [os.environ.get('RESOURCEPATH', ''), os.path.dirname(os.path.abspath(__file__))]
+    dirs = [os.path.join(b, 'synths') for b in bases if b]
+    dirs.append(os.path.expanduser('~/Library/Application Support/linearrr/synths'))
+    return [d for d in dirs if os.path.isdir(d)]
+
+
+def _load_synth_csv(path):
+    import csv
+    rows = []
+    with open(path, newline='', encoding='utf-8') as f:
+        for r in csv.DictReader(f):
+            cc = (r.get('cc_msb') or '').strip()
+            if cc.isdigit():
+                rows.append({'cc': int(cc), 'sec': (r.get('section') or '').strip(),
+                             'name': (r.get('parameter_name') or '').strip()})
+    name = os.path.splitext(os.path.basename(path))[0]
+    return {'name': name, 'rows': rows}
+
+
+def load_synths():
+    out = {}
+    for d in _synth_dirs():
+        for fn in sorted(os.listdir(d)):
+            if fn.lower().endswith('.csv'):
+                try:
+                    sy = _load_synth_csv(os.path.join(d, fn))
+                    out[sy['name']] = sy
+                except Exception as e:
+                    print(f"[SYNTHS] {fn}: {e}")
+    return sorted(out.values(), key=lambda s: s['name'].lower())
+
+
+@app.route('/api/synths')
+def _api_synths():
+    return Response(json.dumps(load_synths()), mimetype='application/json')
 
 
 @app.route('/font/disket-mono.ttf')
@@ -3481,6 +3520,9 @@ def _api_cmd():
         _seq.undo()
     elif cmd == 'redo':
         _seq.redo()
+    elif cmd == 'set_track_synth':
+        with _seq._lock:
+            _seq.song['tracks'][_seq.song['cur_track']]['synth'] = data.get('name')
     elif cmd == 'toggle_click':
         _seq.toggle_click()
     elif cmd == 'toggle_loop':
@@ -3797,6 +3839,15 @@ body.skin-qx3 .cf-row .cf-val{color:#FFB300}
   background:#0F0F0F;border:1px solid #FFD13A;padding:32px;display:none;z-index:60;
   border-radius:6px;box-shadow:0 12px 40px rgba(0,0,0,0.7)}
 #conf.on{display:block}
+#ccref{position:absolute;top:80px;right:16px;bottom:60px;width:660px;z-index:55;display:none;
+  background:rgba(12,12,12,0.96);border:1px solid #3A4A53;border-radius:6px;padding:14px 16px;overflow:hidden}
+#ccref.on{display:block}
+#ccref-hdr{font-size:14px;color:#F2C94C;letter-spacing:3px;margin-bottom:10px;display:flex;justify-content:space-between}
+#ccref-hdr .hint{color:#3A4A53;font-size:10px;letter-spacing:1px}
+#ccref-body{column-count:3;column-gap:14px;font-size:10px;line-height:13px;height:calc(100% - 28px);column-fill:auto}
+#ccref-body .sec{color:#5BD075;letter-spacing:2px;margin-top:6px;break-after:avoid}
+#ccref-body .row{color:#8C9AA3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;break-inside:avoid}
+#ccref-body .row b{color:#fff;font-weight:400;display:inline-block;width:26px}
 #conf-hdr{font-size:22px;color:#FFD13A;letter-spacing:4px;margin-bottom:24px}
 .cf-row{display:flex;justify-content:space-between;align-items:center;
   padding:14px 0;border-bottom:1px solid #2a2a2a;cursor:pointer;
@@ -3987,6 +4038,9 @@ body.view-macro #trk-tabs{display:none}
     <div id="modal-fields"></div>
     <div id="modal-hint">TAB field · ↑↓ value · ENTER ok · ESC cancel</div>
   </div>
+
+  <div id="ccref"><div id="ccref-hdr"><span id="ccref-name"></span><span class="hint">? NEXT · ESC CLOSE</span></div>
+    <div id="ccref-body"></div></div>
 
   <div id="conf">
     <div id="conf-hdr">SETTINGS</div>
@@ -4793,11 +4847,44 @@ function _setUiShift(on){
 }
 document.addEventListener('keyup', e=>{ if(e.key === 'Shift') _setUiShift(false); });
 window.addEventListener('blur', ()=> _setUiShift(false));
+let _synths = null, _ccrefIdx = -1;
+function _esc(t){ return String(t).replace(/[&<>]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c])); }
+function renderCcref(){
+  const sy = _synths[_ccrefIdx];
+  document.getElementById('ccref-name').textContent = sy ? sy.name.toUpperCase() : 'NO SYNTHS';
+  let h = '', sec = null;
+  for(const r of (sy ? sy.rows : [])){
+    if(r.sec !== sec){ sec = r.sec; h += '<div class="sec">' + _esc(sec.toUpperCase()) + '</div>'; }
+    h += '<div class="row"><b>' + r.cc + '</b>' + _esc(r.name) + '</div>';
+  }
+  document.getElementById('ccref-body').innerHTML = h;
+}
+async function ccrefNext(){
+  if(!_synths) _synths = await fetch('/api/synths').then(r => r.json());
+  const el = document.getElementById('ccref');
+  if(!el.classList.contains('on')){
+    const cur = _state && _state.track_synth;
+    const i = _synths.findIndex(s => s.name === cur);
+    _ccrefIdx = i >= 0 ? i : 0;
+    el.classList.add('on');
+  } else if(_synths.length){
+    _ccrefIdx = (_ccrefIdx + 1) % _synths.length;
+  }
+  if(_synths[_ccrefIdx]) cmd({cmd:'set_track_synth', name:_synths[_ccrefIdx].name});
+  renderCcref();
+}
+function ccrefOpen(){ return document.getElementById('ccref').classList.contains('on'); }
+
 document.addEventListener('keydown', e=>{
   if(e.key === 'Shift') _setUiShift(true);
 
   // Modal genérico tiene prioridad absoluta
   if(modalHandle(e)) return;
+
+  if(e.key === '?' && !e.metaKey && !e.altKey){ ccrefNext(); e.preventDefault(); return; }
+  if(e.key === 'Escape' && ccrefOpen()){
+    document.getElementById('ccref').classList.remove('on'); e.preventDefault(); return;
+  }
 
   // Retro por vueltas: Alt+Shift+R. WebKit puede dar e.key raro con Alt (‰, ®…)
   if(e.altKey && e.shiftKey && !e.metaKey && !e.ctrlKey){
